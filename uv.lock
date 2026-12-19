@@ -1581,7 +1581,7 @@ wheels = [
 
 [[package]]
 name = "sf6viewer"
-version = "2.6.0"
+version = "2.6.1"
 source = { editable = "." }
 dependencies = [
     { name = "alembic" },

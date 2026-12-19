@@ -75,6 +75,46 @@ def classify(p: Panel | None) -> str:
     return "ambiguous"
 
 
+def has_result(img: Image.Image, panel: Panel | None) -> bool:
+    """Recognize the final result layout, never infer who won from an OBS image."""
+    if panel is None or panel.shape != (52, 640, 3):
+        return False
+    # RESULT is a magenta six-letter heading. The banner alone isn't sufficient:
+    # stage screens and player cards can show similar text even between rounds.
+    title = panel[19:43, 14:122]
+    purple = np.minimum(title[:, :, 0], title[:, :, 2]) - title[:, :, 1]
+    columns = (purple > 28).reshape(24, 6, 18).mean(axis=(0, 2))
+    if (columns > 0.30).sum() < 5:
+        return False
+
+    # Same centered 16:9 viewport as header(), but only resize the score strip.
+    w, h = img.size
+    scale = h / 360
+    x = w / 2
+    strip = np.asarray(
+        img.convert("RGB").resize(
+            (128, 40), Image.Resampling.BILINEAR,
+            (x - 64 * scale, 274 * scale, x + 64 * scale, 314 * scale),
+        ),
+        dtype=np.int16,
+    )
+    r, g, b = strip[:, :, 0], strip[:, :, 1], strip[:, :, 2]
+    luma = (r + 2 * g + b) // 4
+
+    # WIN and LOSE flank the white set score. The winning word is brighter.
+    def contrast(center: int) -> float:
+        band = luma[:, center - 10 : center + 10]
+        background = (band[1:4].mean() + band[18:21].mean()) / 2
+        return float(band[6:16].mean() - background)
+
+    dim, bright = sorted((contrast(29), contrast(98)))
+    if dim < 10 or bright < 55 or bright - dim < 18 or luma[6:16, 53:76].max() < 155:
+        return False
+    # A slim red/blue history bar sits below the score even at 0-1 and 1-0.
+    tint = (r - b)[34:38]
+    return min(abs(float(tint[:, :30].mean())), abs(float(tint[:, -30:].mean()))) > 18
+
+
 class Switch:
     def __init__(self) -> None:
         self.reset()
@@ -153,10 +193,11 @@ def series(panel: Panel) -> int | None:
 
 
 class Bout:
-    """Use stable set scores first, round resets only on HUDs without readable scores."""
+    """Prefer the result panel; keep set scores and round resets as fallbacks."""
 
     def __init__(self) -> None:
         self.playing = False
+        self.result_latched = False
         self.marked = False
         self.same = 0
         self.since = 0.0
@@ -167,6 +208,14 @@ class Bout:
     def update(
         self, mode: str | None, seen: str, marked: bool, now: float, score: int | None = None
     ) -> str | None:
+        if seen == "result":
+            # The timer can disappear during an extended cinematic before RESULT.
+            # Accept a complete result panel even if FULL has already timed out.
+            if self.result_latched:
+                return None
+            self.result_latched = True
+            self.playing = False
+            return "result"
         if mode == RANK and self.playing:
             self.playing = False
             return "finish"
@@ -175,6 +224,7 @@ class Bout:
             self.observed.clear()
             return None
         if not self.playing:
+            self.result_latched = False
             self.playing = True
             self.since = now
             self.marked = False

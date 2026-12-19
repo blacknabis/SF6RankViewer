@@ -5,7 +5,7 @@
   const panel = document.getElementById("broadcast");
   const labels = { cz: "치지직", yt: "유튜브 가로", vertical: "유튜브 세로" };
   const scenes = { rank: "① 전적", game: "② 전체화면", other: "다른 장면" };
-  const reasons = { match: "대전", training: "트레이닝", absent: "타이머 없음", ambiguous: "판정 대기 초과" };
+  const reasons = { match: "대전", training: "트레이닝", absent: "타이머 없음", result: "결과 화면", ambiguous: "판정 대기 초과" };
   let started = false;
   let busy = false;
   let timer;
@@ -97,7 +97,7 @@
     el("meta").textContent = (live ? clock(seconds) + "  ·  " : "") + data.fps + " fps";
     el("scene").textContent = "현재 장면  " + scenes[data.scene];
     const reason = reasons[data.auto.reason];
-    const bout = ({ begin: "대전 시작", rematch: "재대결 감지", finish: "대전 종료" })[data.auto.bout];
+    const bout = ({ begin: "대전 시작", result: "결과 화면 감지", rematch: "재대결 감지", finish: "대전 종료" })[data.auto.bout];
     const history = bout ? data.auto.bout_at + " · " + bout : reason ? "마지막 자동 전환 " + data.auto.at + " · " + reason : "자동 전환 기록 없음";
     el("auto").textContent = data.auto.viewer ? (data.auto.running ? "뷰어 자동 전환 중" : "뷰어 자동 전환 대기") + " · " + history : history;
     if (data.action) {

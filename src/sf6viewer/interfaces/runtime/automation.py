@@ -79,7 +79,10 @@ def sample(link: _Link, source: str | None = None) -> tuple[str, bool, int | Non
         panel = hud.header(img)
         if panel is None:
             return "absent", False, None
-        return hud.classify(panel), hud.has_round(panel), hud.series(panel)
+        seen = hud.classify(panel)
+        if seen != "match" and hud.has_result(img, panel):
+            return "result", False, None
+        return seen, hud.has_round(panel), hud.series(panel)
 
 
 class Automation:

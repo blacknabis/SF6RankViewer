@@ -19,9 +19,12 @@ class CollectionClock:
         self.last = float("-inf")
         self.last_insert = float("-inf")
         self.rechecks: list[float] = []
+        self.result_window = False
+        self.last_result = float("-inf")
 
     def reset(self, now: float) -> None:
         self.rechecks.clear()
+        self.last_result = float("-inf")
         self.last_insert = float("-inf")
         self.due = now
 
@@ -41,11 +44,18 @@ class CollectionClock:
             return
         if not enabled or not self.live:
             return
-        if cue.kind in ("finish", "rematch"):
+        if cue.kind in ("result", "finish", "rematch"):
+            # Keep one schedule across a held result, rematch and return to training.
+            if 0 <= t - self.last_result <= 15:
+                return
+            if cue.kind == "result":
+                self.last_result = t
             # A periodic read may already have saved this bout during the results screen.
             if 0 <= t - self.last_insert <= 10:
                 return
-            self.rechecks = [t + delay for delay in (5, 15, 30)]
+            self.result_window = cue.kind == "result"
+            delays = (3, 7, 15) if self.result_window else (5, 15, 30)
+            self.rechecks = [t + delay for delay in delays]
             self.due = t
         elif cue.kind == "begin" and not self.rechecks and t - self.last >= self.interval:
             self.due = min(self.due, t)
@@ -58,7 +68,10 @@ class CollectionClock:
             self.rechecks.clear()
         self.rechecks = [t for t in self.rechecks if t > now]
         if self.rechecks:
-            self.due = max(now + 5, self.rechecks[0])
+            # Anchor results to detection time, not request completion. Skip missed
+            # deadlines and avoid catching up with back-to-back browser requests.
+            gap = 1 if self.result_window else 5
+            self.due = max(now + gap, self.rechecks[0])
         elif self.live and ok:
             self.due = now + max(120.0, self.interval)
         else:
