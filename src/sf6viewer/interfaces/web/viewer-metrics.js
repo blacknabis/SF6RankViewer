@@ -35,12 +35,34 @@
     return decisive > 0 ? Number(((wins / decisive) * 100).toFixed(10)) : 0;
   }
 
+  // Keep the replay observations intact and show the newest profile as a
+  // terminal point. It isn't an extra match in the selected range.
+  function displayHistory(payload) {
+    const history = Array.isArray(payload?.mr_history) ? payload.mr_history : [];
+    const latest = payload?.latest_match;
+    const end = history[history.length - 1];
+    if (!end || latest?.mr_delta_status !== "profile" || end.match_id !== latest.id
+        || !finiteNumber(payload.session?.current_mr)) return history;
+    return [...history, { ...end, mr: payload.session.current_mr, profilePoint: true }];
+  }
+
+  function watchUpdates(browser, refresh) {
+    if (typeof browser.EventSource !== "function") return;
+    try {
+      const updates = new browser.EventSource("/api/v1/viewer-events");
+      updates.onmessage = () => { void refresh(); };
+      browser.addEventListener("pagehide", () => updates.close(), { once: true });
+    } catch (_) {
+      // Periodic refresh also covers older embedded OBS browsers.
+    }
+  }
+
   function sliceMrHistory(history, limit) {
     const selectedLimit = normalizedLimit(limit);
     if (!Array.isArray(history)) return [];
     return history
       .filter((point) => point && finiteNumber(point.mr))
-      .slice(-selectedLimit);
+      .slice(-selectedLimit - (history[history.length - 1]?.profilePoint ? 1 : 0));
   }
 
   function deltaLabel(delta) {
@@ -143,6 +165,8 @@
     SUPPORTED_LIMITS,
     buildObsUrl,
     deltaLabel,
+    displayHistory,
+    watchUpdates,
     isFeedExhausted,
     matchupTier,
     mergeFeed,

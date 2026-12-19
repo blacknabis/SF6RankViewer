@@ -164,6 +164,9 @@ test("feed distinguishes pending, estimated, and unavailable MR without retainin
   assert.equal(delta.className, "match-delta-neutral");
   assert.match(delta.getAttribute("title"), /다음 경기/);
 
+  render(-7, "profile");
+  assert.equal(delta.textContent, "▼ -7 MR");
+  assert.match(delta.getAttribute("title"), /프로필/);
   render(8, "estimated");
   assert.equal(document.getElementById("match-feed-list").children[0], card);
   assert.equal(delta.textContent, "추정 ▲ +8 MR");

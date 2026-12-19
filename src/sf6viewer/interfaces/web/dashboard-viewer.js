@@ -52,10 +52,11 @@
     function renderDelta(payload, preferences) {
       const range = metrics.rangeDelta(payload.mr_history, preferences.chartLimit);
       const session = payload.session && typeof payload.session === "object" ? payload.session : {};
-      const delta = preferences.deltaMode === "range" ? range.delta : session.delta;
+      const pending = payload.latest_match?.mr_delta_status === "pending";
+      const delta = pending ? null : preferences.deltaMode === "range" ? range.delta : session.delta;
       const target = element("kpi-session-delta");
       if (target) {
-        target.textContent = metrics.deltaLabel(delta);
+        target.textContent = pending ? "MR 확인 중" : metrics.deltaLabel(delta);
         target.classList.remove("delta-positive", "delta-negative", "delta-neutral");
         target.classList.add(deltaClass(delta));
       }
@@ -70,12 +71,12 @@
       }
     }
 
-    function renderProfile(profile) {
+    function renderProfile(profile, pending) {
       const empty = !profile;
       setText("viewer-profile-name", empty ? "플레이어 정보 없음" : display(profile.display_name));
       setText("viewer-profile-character", empty ? "—" : display(profile.character));
       setText("viewer-profile-rank", empty ? "—" : display(profile.rank_name));
-      setText("viewer-profile-rating", empty ? "— MR / — LP" : `${number(profile.mr)} MR / ${number(profile.lp)} LP`);
+      setText("viewer-profile-rating", pending ? "MR 확인 중" : empty ? "— MR / — LP" : `${number(profile.mr)} MR / ${number(profile.lp)} LP`);
       const emptyState = element("viewer-profile-empty");
       if (emptyState) emptyState.hidden = !empty;
     }
@@ -105,6 +106,7 @@
     }
 
     function tooltipText(point) {
+      if (point.profilePoint) return `최근 경기 후 프로필 · ${number(point.mr)} MR`;
       return [
         formatDate(point.occurred_at_ms),
         `${display(point.opponent_name)} · ${display(point.opponent_character)}`,
@@ -226,14 +228,15 @@
     function renderAggregate({ payload, preferences, live } = {}) {
       const safePayload = payload && typeof payload === "object" ? payload : {};
       const safePreferences = metrics.normalizeObsOptions(preferences);
-      renderProfile(safePayload.viewer_profile || null);
+      renderProfile(safePayload.viewer_profile || null, safePayload.latest_match?.mr_delta_status === "pending");
+      const history = metrics.displayHistory(safePayload);
       const statistics = safePayload.statistics && typeof safePayload.statistics === "object" ? safePayload.statistics : {};
       renderRecord("kpi-total", statistics.total);
       renderRecord("kpi-recent", statistics.recent);
-      renderDelta(safePayload, safePreferences);
+      renderDelta({ ...safePayload, mr_history: history }, safePreferences);
       renderStreak(safePayload.streak);
       renderLive(live);
-      renderChart(safePayload.mr_history, safePreferences.chartLimit);
+      renderChart(history, safePreferences.chartLimit);
       renderMatchups(safePayload.matchups);
       const select = element("viewer-delta-mode");
       if (select) select.value = safePreferences.deltaMode;
@@ -273,12 +276,13 @@
       card.result.textContent = RESULT_LABELS[result];
       const estimated = match.mr_delta_status === "estimated" && finite(match.mr_delta);
       const pending = match.mr_delta_status === "pending";
-      const deltaLabel = estimated ? `추정 ${metrics.deltaLabel(match.mr_delta)}`
+      const rated = match.mr_delta_status === "profile" && finite(match.mr_delta);
+      const deltaLabel = rated ? metrics.deltaLabel(match.mr_delta) : estimated ? `추정 ${metrics.deltaLabel(match.mr_delta)}`
         : pending ? "MR 확인 중" : "MR 확인 불가";
-      const deltaDetail = estimated ? "연속된 두 경기의 시작 MR 차이로 계산한 추정치입니다."
-        : pending ? "아직 다음 경기의 MR 기록이 없습니다."
+      const deltaDetail = rated ? "경기 시작 MR과 경기 후 Buckler 프로필 MR의 차이입니다." : estimated ? "연속된 두 경기의 시작 MR 차이로 계산한 추정치입니다."
+        : pending ? "프로필의 최신 MR 또는 다음 경기 기록을 기다리고 있습니다."
           : "연속된 경기의 MR 기록을 확인할 수 없어 변동을 표시하지 않습니다.";
-      card.delta.className = deltaClass(estimated ? match.mr_delta : null).replace("delta", "match-delta");
+      card.delta.className = deltaClass(rated || estimated ? match.mr_delta : null).replace("delta", "match-delta");
       card.delta.textContent = deltaLabel;
       card.delta.setAttribute("aria-label", `MR 변동 ${deltaLabel}. ${deltaDetail}`);
       card.delta.setAttribute("title", deltaDetail);

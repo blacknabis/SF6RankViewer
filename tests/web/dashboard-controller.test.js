@@ -629,3 +629,13 @@ test("recording fails closed for malformed activity and impossible future timest
     });
   }
 });
+
+test("viewer broadcast interval tolerates the safety check without masking stale data",()=>{
+  const s={ok:true,enabled:true,interval_seconds:30,last_attempt_at_ms:10000,last_success_at_ms:10000,last_error_code:""};
+  assert.equal(controller.autoCollectionState(s,120000),"stale");
+  s.broadcast_sync=true;
+  assert.equal(controller.autoCollectionState(s,120000),"live");
+  assert.equal(controller.autoCollectionState(s,400000),"stale");
+  s.enabled=false;
+  assert.equal(controller.autoCollectionState(s,120000),"off");
+});

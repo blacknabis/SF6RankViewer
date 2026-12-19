@@ -165,3 +165,15 @@ test("browser UMD branch publishes the frozen metrics global", () => {
   assert.equal(context.SF6ViewerMetrics.winRate(3, 1), 75);
   assert.equal(Object.isFrozen(context.SF6ViewerMetrics), true);
 });
+
+test("profile MR is a terminal point, never another historical match", () => {
+  const p = {
+    mr_history: [{match_id: "first",mr: 1678},{match_id: "last",mr: 1670}],
+    latest_match: {id: "last",mr_delta_status:"profile"},
+    session: {current_mr: 1663}
+  };
+  assert.equal(metrics.rangeDelta(metrics.displayHistory(p),20).delta,-15);
+  assert.equal(p.mr_history.length,2);
+  p.latest_match.mr_delta_status = "pending";
+  assert.equal(metrics.displayHistory(p),p.mr_history);
+});

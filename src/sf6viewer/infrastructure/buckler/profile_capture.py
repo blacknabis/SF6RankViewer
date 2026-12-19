@@ -49,6 +49,12 @@ class BucklerProfileCapture:
                     timeout=_PAGE_TIMEOUT_MS
                 )
                 payload = _page_props(next_data)
+                banner = _mapping(payload.get("fighter_banner_info"))
+                owner = _mapping(banner.get("personal_info")).get("short_id")
+                if banner.get("is_my_data") is False or (
+                    owner is not None and str(owner).zfill(10) != user_code
+                ):
+                    raise error_from_code("SESSION.ACCOUNT_MISMATCH")
                 return CollectedRawProfile(
                     raw_payload=payload,
                     fetched_at_ms=self._clock(),
@@ -74,7 +80,9 @@ def normalize_profile(payload: Mapping[str, JsonValue]) -> NormalizedProfile:
     rank_info = _mapping(league_info.get("league_rank_info"))
     return NormalizedProfile(
         display_name=_optional_text(personal_info.get("fighter_id")),
-        character=_optional_text(banner.get("favorite_character_alpha")),
+        # Use the same localized name as playing_character_name on ranked replays.
+        character=_optional_text(banner.get("favorite_character_name"))
+        or _optional_text(banner.get("favorite_character_alpha")),
         rank_name=_optional_text(rank_info.get("league_rank_name")),
         mr=_optional_rating_int(league_info.get("master_rating")),
         lp=_optional_rating_int(league_info.get("league_point")),

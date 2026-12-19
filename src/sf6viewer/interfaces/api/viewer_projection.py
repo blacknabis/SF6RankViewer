@@ -127,6 +127,8 @@ class ViewerSessionTracker:
         *,
         active_character: str | None,
         reset_at_ms: int,
+        post_mr: int | None = None,
+        prior_match: MatchModel | None = None,
     ) -> ObsSession:
         """Project current session movement while serializing baseline transitions."""
 
@@ -166,8 +168,17 @@ class ViewerSessionTracker:
                 .order_by(MatchModel.occurred_at_ms.desc(), MatchModel.id.desc())
                 .limit(1)
             )
+            # When the app opens between games the latest replay is from before
+            # startup. Its *post* rating is the starting value for this session.
+            if (post_mr is not None and latest is None and prior_match is not None
+                    and prior_match.created_at_ms <= self._boundary_at_ms
+                    and prior_match.occurred_at_ms <= self._boundary_at_ms
+                    and self._baselines.get(character) == prior_match.my_mr):
+                self._baselines[character] = post_mr
             baseline_mr = self._baselines.get(character)
             current_mr = latest.my_mr if latest is not None else baseline_mr
+            if post_mr is not None:
+                current_mr = post_mr
             decisive_matches = int(
                 session.scalar(
                     select(func.count())
@@ -367,6 +378,7 @@ def build_viewer_profile(
     latest_profile: ProfileSnapshotModel | None,
     active_character: str | None,
     latest_character_match: MatchModel | None,
+    post_mr: int | None = None,
 ) -> ObsViewerProfile | None:
     """Build one profile without mixing rating fields from different characters."""
 
@@ -384,7 +396,7 @@ def build_viewer_profile(
 
     rank_name = matching_profile.rank_name if matching_profile is not None else None
     if latest_character_match is not None:
-        mr = latest_character_match.my_mr
+        mr = post_mr if post_mr is not None else latest_character_match.my_mr
         lp = latest_character_match.my_lp
     elif matching_profile is not None:
         mr = matching_profile.mr

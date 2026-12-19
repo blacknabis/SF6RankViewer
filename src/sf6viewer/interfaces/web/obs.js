@@ -19,6 +19,7 @@ const DELTA_CONTEXTS = Object.freeze({
   ONE_POINT: "1 POINT"
 });
 let refreshInFlight = false;
+let refreshQueued = false;
 
 const byId = (id) => document.getElementById(id);
 const finiteNumber = (value) => typeof value === "number" && Number.isFinite(value);
@@ -81,7 +82,20 @@ function updateMrDelta(payload) {
       : DELTA_CONTEXTS.APP_START;
   }
 
+  const current = payload.viewer_profile?.mr;
+  const heading = byId("obs-current-mr");
+  if (heading) {
+    heading.textContent = payload.latest_match?.mr_delta_status === "profile" && finiteNumber(current)
+      ? `${current} MR` : "MR TREND";
+  }
   const deltaElement = byId("obs-mr-delta");
+  if (payload.latest_match?.mr_delta_status === "pending") {
+    deltaElement.textContent = "MR 확인 중";
+    deltaElement.classList.remove("delta-positive", "delta-negative");
+    deltaElement.classList.add("delta-neutral");
+    byId("obs-delta-context").textContent = "";
+    return;
+  }
   deltaElement.textContent = formatDelta(delta);
   deltaElement.classList.remove("delta-positive", "delta-negative", "delta-neutral");
   deltaElement.classList.add(deltaClass(delta));
@@ -147,16 +161,30 @@ async function refresh() {
     updateCard("recent", statistics.recent);
     updateOpponentCard("character", "VS CHAR", statistics.opponent_character);
     updateOpponentCard("player", "VS PLAYER", statistics.opponent_player);
-    const selectedHistory = metrics.sliceMrHistory(payload.mr_history, options.chartLimit);
-    updateMrDelta(payload);
+    const history = metrics.displayHistory(payload);
+    const selectedHistory = metrics.sliceMrHistory(history, options.chartLimit);
+    updateMrDelta({ ...payload, mr_history: history });
     updateMrChart(selectedHistory);
     byId("overlay-status").textContent = "연결됨";
   } catch (_) {
     byId("overlay-status").textContent = "로컬 서비스 연결 재시도 중";
   } finally {
     refreshInFlight = false;
+    if (refreshQueued) {
+      refreshQueued = false;
+      void refresh();
+    }
   }
 }
 
+function refreshCommitted() {
+  if (refreshInFlight) refreshQueued = true;
+  else void refresh();
+}
+
+metrics.watchUpdates(window, refreshCommitted);
+window.addEventListener?.("obsSourceActiveChanged", (event) => {
+  if (event.detail?.active) refreshCommitted();
+});
 void refresh();
 window.setInterval(() => { void refresh(); }, POLL_INTERVAL_MS);

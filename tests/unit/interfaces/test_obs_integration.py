@@ -1,0 +1,585 @@
+"""No OBS process, real account, stream keys or external network required."""
+
+import hashlib
+import json
+from collections import deque
+from pathlib import Path
+from typing import Any, cast
+
+import numpy as np
+import pytest
+
+from sf6viewer.interfaces.runtime import automation, broadcast, match_hud, simulcast
+from sf6viewer.interfaces.runtime.collection_clock import BroadcastCue, CollectionClock
+
+type Row = dict[str, Any]
+
+
+def event(state: str = "STARTED", kind: str = "StreamStateChanged") -> Row:
+    return {
+        "eventType": kind,
+        "eventData": {
+            "outputState": "OBS_WEBSOCKET_OUTPUT_" + state,
+            "outputActive": state == "STARTED",
+        },
+    }
+
+
+class Fake:
+    def __init__(self) -> None:
+        self.events: deque[Row] = deque()
+        self.calls: list[str] = []
+        self.yt = self.vert = self.reconnecting = self.studio = False
+        self.main = True
+        self.scene = match_hud.RANK
+        self.collection = "SF6"
+        self.profile = "sf6-test"
+        self.server = "rtmp://example.invalid/live"
+        self.fail_vertical = False
+
+    def request(self, kind: str, **p: Any) -> Row:
+        if kind == "CallVendorRequest":
+            op = p["requestType"]
+            if op == "get_outputs":
+                return {
+                    "responseData": {
+                        "success": True,
+                        "outputs": [
+                            {"name": "YouTube", "vertical": False},
+                            {"name": "YouTube Vertical", "vertical": True},
+                        ],
+                    }
+                }
+            if op == "status":
+                if self.fail_vertical:
+                    raise ValueError()
+                return {"responseData": {"success": True, "streaming": self.vert}}
+            if op.endswith("_output"):
+                assert p["vendorName"] == simulcast.HORIZONTAL
+                assert p["requestData"] == {"name": "YouTube"}
+                self.yt = op == "start_output"
+            else:
+                assert op in ("start_streaming", "stop_streaming")
+                assert p["vendorName"] == simulcast.VERTICAL
+                assert p["requestData"] == {"width": 1080, "height": 1920}
+                self.vert = op == "start_streaming"
+            self.calls.append(op)
+            return {"responseData": {"success": True}}
+        if kind == "SetCurrentProgramScene":
+            self.scene = p["sceneName"]
+            self.calls.append(self.scene)
+            return {}
+        responses: dict[str, Row] = {
+            "GetStreamStatus": {"outputActive": self.main, "outputReconnecting": self.reconnecting},
+            "GetOutputList": {
+                "outputs": [{"outputName": broadcast.OUTPUTS["yt"], "outputActive": self.yt}]
+            },
+            "GetProfileList": {"currentProfileName": self.profile},
+            "GetSceneCollectionList": {"currentSceneCollectionName": self.collection},
+            "GetStudioModeEnabled": {"studioModeEnabled": self.studio},
+            "GetCurrentProgramScene": {"currentProgramSceneName": self.scene},
+            "GetStreamServiceSettings": {
+                "streamServiceType": "rtmp_custom",
+                "streamServiceSettings": {"server": self.server},
+            },
+        }
+        return responses[kind]
+
+    @property
+    def link(self) -> broadcast._Link:
+        return cast(broadcast._Link, self)
+
+
+@pytest.fixture
+def pair(tmp_path: Path) -> simulcast.Pairing:
+    scope = {
+        "collection": "SF6",
+        "profile": "sf6-test",
+        "host_sha256": hashlib.sha256(b"example.invalid").hexdigest(),
+    }
+    h = {"name": "YouTube", "stream_server": simulcast.YOUTUBE_SERVER, "stream_key": "dummy-h"}
+    v = {**h, "name": "YouTube Vertical", "stream_key": "dummy-v", "enabled": True}
+    for name, data in {
+        "aitum-multistream": {"profiles": [{"name": scope["profile"], "outputs": [h]}]},
+        "vertical-canvas": {
+            "canvas": [
+                {
+                    "width": 1080,
+                    "height": 1920,
+                    "streaming_match_main": False,
+                    "stream_outputs": [v],
+                }
+            ]
+        },
+    }.items():
+        d = tmp_path / name
+        d.mkdir()
+        (d / "config.json").write_text(json.dumps(data), encoding="utf8")
+    return simulcast.Pairing(tmp_path, tmp_path, scope)
+
+
+def test_follow_one_new_stream_and_release_both(pair: simulcast.Pairing) -> None:
+    obs = Fake()
+    obs.main = False
+    pair.attach(obs.link)
+    obs.main = True
+    pair.event(obs.link, event(), 1)
+    assert obs.calls == ["start_output"]
+    pair.tick(obs.link, True, 2)
+    pair.event(obs.link, event(), 3)
+    pair.event(obs.link, event("RECONNECTED"), 4)
+    pair.tick(obs.link, True, 5)
+    assert obs.calls == ["start_output", "start_streaming"]
+    pair.event(obs.link, event("STOPPING"), 6)
+    pair.tick(obs.link, False, 6)
+    pair.tick(obs.link, False, 7)
+    assert obs.calls == ["start_output", "start_streaming", "stop_streaming", "stop_output"]
+    assert not pair.owned
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "attach",
+        "record",
+        "inactive",
+        "race",
+        "profile",
+        "host",
+        "collection",
+        "reconnecting",
+        "disabled",
+        "reconnect",
+    ],
+)
+def test_no_start_without_authorized_edge(pair: simulcast.Pairing, case: str) -> None:
+    obs = Fake()
+    if case == "attach":
+        pair.attach(obs.link)
+    if case == "record":
+        pair.event(obs.link, event(kind="RecordStateChanged"), 0)
+    if case == "inactive":
+        obs.main = False
+    if case == "race":
+        obs.events.append(event("STOPPING"))
+    if case == "profile":
+        obs.profile = "Other"
+    if case == "host":
+        obs.server = "rtmps://other.invalid/live"
+    if case == "collection":
+        obs.collection = "Other"
+    if case == "reconnecting":
+        obs.reconnecting = True
+    if case == "disabled":
+        (pair.root / "disabled").touch()
+    if case == "reconnect":
+        pair.event(obs.link, event("RECONNECTED"), 1)
+    if case not in ("record", "reconnect"):
+        pair.event(obs.link, event(), 2)
+    pair.tick(obs.link, obs.main, 3)
+    assert not obs.calls
+
+
+def test_never_take_over_independent_outputs(pair: simulcast.Pairing) -> None:
+    obs = Fake()
+    obs.yt = obs.vert = True
+    pair.event(obs.link, event(), 0)
+    pair.tick(obs.link, True, 1)
+    pair.tick(obs.link, False, 6)
+    assert not obs.calls and obs.yt and obs.vert
+
+
+@pytest.mark.parametrize("case", ["samekey", "disabled", "timeout", "wrongsize"])
+def test_vertical_constraints(pair: simulcast.Pairing, case: str) -> None:
+    obs = Fake()
+    path = pair.plugins / "vertical-canvas/config.json"
+    cfg = json.loads(path.read_text())
+    if case == "samekey":
+        cfg["canvas"][0]["stream_outputs"][0]["stream_key"] = "dummy-h"
+    if case == "wrongsize":
+        cfg["canvas"][0]["height"] = 1280
+    if case == "disabled":
+        (pair.root / "vertical.disabled").touch()
+    path.write_text(json.dumps(cfg))
+    pair.event(obs.link, event(), 1)
+    pair.tick(obs.link, True, 27 if case == "timeout" else 2)
+    assert obs.calls == ["start_output"]
+
+
+def test_horizontal_manual_stop_and_no_automatic_restart(pair: simulcast.Pairing) -> None:
+    obs = Fake()
+    pair.event(obs.link, event(), 1)
+    pair.tick(obs.link, True, 2)
+    pair.tick(obs.link, True, 3)
+    obs.yt = False
+    pair.tick(obs.link, True, 4)
+    pair.tick(obs.link, True, 5)
+    pair.event(obs.link, event(), 6)
+    assert obs.calls == ["start_output", "start_streaming", "stop_streaming"]
+
+
+def test_late_stop_with_missing_canvas(pair: simulcast.Pairing) -> None:
+    obs = Fake()
+    pair.event(obs.link, event(), 1)
+    pair.tick(obs.link, True, 2)
+    obs.fail_vertical = True
+    pair.tick(obs.link, False, 4)
+    assert not obs.yt
+
+
+def test_clock_rechecks_and_resume() -> None:
+    c = CollectionClock(30, 0)
+    c.complete(1, True, False)
+    assert c.due == 31
+    c.signal(BroadcastCue("live", 50), True)
+    assert c.due == 50
+    c.complete(51, True, False)
+    assert c.due == 171
+    c.signal(BroadcastCue("begin", 61), True)
+    assert c.due == 171
+    c.signal(BroadcastCue("rematch", 100), True)
+    assert c.due == 100
+    c.complete(100, True, False)
+    assert c.due == 105
+    c.complete(106, True, False)
+    assert c.due == 115
+    c.complete(116, True, False)
+    assert c.due == 130
+    c.complete(131, True, False)
+    assert c.due == 251
+    c.signal(BroadcastCue("finish", 180), True)
+    c.complete(186, True, True)
+    assert c.due == 306 and not c.rechecks
+    c.signal(BroadcastCue("offline", 198), True)
+    assert c.due == 216 and not c.live
+
+
+def test_no_burst_on_errors_or_opt_out() -> None:
+    c = CollectionClock(30, 0)
+    c.signal(BroadcastCue("live", 0), True)
+    c.signal(BroadcastCue("finish", 100), True)
+    c.complete(106, False, False)
+    assert c.due == 136 and not c.rechecks
+    c.signal(BroadcastCue("rematch", 107), False)
+    assert c.due == 136 and not c.rechecks
+    c.signal(BroadcastCue("begin", 155), True)
+    assert c.due <= 155
+    c.signal(BroadcastCue("offline", 200), True)
+    c.complete(201, True, False)
+    assert c.due == 231
+
+
+def test_hud_and_score_markers() -> None:
+    p = np.zeros((52, 640, 3), dtype=np.int16)
+    for x in (82, 382):
+        p[18:33, x : x + 176] = 240
+    p[15:43, 305:335] = (190, 80, 220)
+    assert match_hud.classify(p) == "match" and not match_hud.has_round(p)
+    for x in (272, 368):
+        won = p.copy()
+        won[12:15, x - 2 : x + 2] = (190, 80, 220)
+        assert match_hud.has_round(won)
+    for x in (306, 325):
+        p[19, x : x + 9, 1] = 225
+        p[36, x : x + 9, 1] = 215
+    assert match_hud.classify(p) == "training"
+    assert match_hud.classify(None) == "absent"
+
+
+def test_counter_digits_and_occlusion() -> None:
+    p = np.zeros((52, 640, 3), dtype=np.int16)
+    assert match_hud.series(p) is None
+    for x in (216, 422):
+        p[6:14, x - 8 : x + 9] = 245
+        p[6:14, x - 1 : x + 2] = 33
+    assert match_hud.series(p) == 0
+    for i, x in enumerate((422, 216), start=1):
+        p[6:14, x - 1 : x + 2] = 245
+        p[6:14, x] = 60
+        assert match_hud.series(p) == i
+    # A one on the 860px OBS capture covers two pixels after resizing.
+    p[6:14, 422:424] = 105
+    assert match_hud.series(p) == 2
+    p[6:14, 216 - 8 : 216 + 9] = 245
+    assert match_hud.series(p) is None
+    p[12:15, 270:274] = (50, 190, 120)
+    assert match_hud.has_round(p)
+
+
+def test_only_stable_score_increase_is_a_rematch() -> None:
+    b = match_hud.Bout()
+    scores = [0] * 45 + [1] * 2 + [None] * 6 + [0] * 4 + [1] * 60 + [2] * 5
+    cues = [
+        b.update(match_hud.FULL, "match", 10 < i < 42, i * 0.4, score)
+        for i, score in enumerate(scores)
+    ]
+    assert [(i, c) for i, c in enumerate(cues) if c] == [
+        (0, "begin"),
+        (59, "rematch"),
+        (119, "rematch"),
+    ]
+    assert b.update(match_hud.RANK, "training", False, 55) == "finish"
+    assert b.update(match_hud.RANK, "training", False, 56) is None
+
+
+def test_scene_worker_and_rematch_without_leaving_fullscreen(
+    pair: simulcast.Pairing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    obs = Fake()
+    cues: list[BroadcastCue] = []
+    monkeypatch.setattr(automation, "_helper", lambda: pair.root)
+    worker = automation.Automation(cues.append)
+    worker.scope = pair.scope
+    worker.inspect_scene(obs.link, False, 0)
+    obs.studio = True
+    worker.inspect_scene(obs.link, True, 1)
+    obs.studio = False
+    obs.scene = "manual"
+    worker.inspect_scene(obs.link, True, 2)
+    assert not cues
+    obs.scene = match_hud.RANK
+    frames = [("training", False)] * 3 + [("match", False)] * 20 + [("absent", False)] * 3
+    frames += [("match", True)] * 20 + [("match", False)] * 2 + [("match", True)] * 3
+    frames += [("absent", False)] * 4 + [("match", False)] * 8 + [("training", False)] * 3
+    for i, frame in enumerate(frames):
+        monkeypatch.setattr(automation, "sample", lambda _, frame=frame: (*frame, None))
+        worker.inspect_scene(obs.link, True, 3 + i * 0.5)
+    monkeypatch.undo()
+    worker.inspect_scene(obs.link, False, 60)
+    assert obs.calls == [match_hud.FULL, match_hud.RANK]
+    assert [e.kind for e in cues] == ["live", "begin", "rematch", "finish", "offline"]
+
+
+def test_manual_override_and_grace() -> None:
+    switch = match_hud.Switch()
+    assert not switch.choose("match", 1, match_hud.RANK)
+    assert switch.choose("match", 1.5, match_hud.RANK) == match_hud.FULL
+    assert not switch.choose("match", 2, match_hud.RANK)
+    assert not switch.choose("match", 3, match_hud.RANK)
+    switch.reset()
+    for i in range(3):
+        assert not switch.choose("match", i, match_hud.FULL)
+    for i in range(3, 12):
+        assert not switch.choose("absent", i, match_hud.FULL)
+    assert switch.choose("absent", 12, match_hud.FULL) == match_hud.RANK
+
+
+def test_event_during_reply_is_queued_once() -> None:
+    class Socket:
+        def __init__(self) -> None:
+            self.queue = deque(
+                [
+                    {"op": 5, "d": event()},
+                    {
+                        "op": 7,
+                        "d": {
+                            "requestId": "1",
+                            "requestStatus": {"result": True},
+                            "responseData": {"outputActive": True},
+                        },
+                    },
+                ]
+            )
+
+        def send(self, data: str) -> None:
+            assert json.loads(data)["d"]["requestType"] == "GetStreamStatus"
+
+        def recv(self) -> str:
+            return json.dumps(self.queue.popleft())
+
+    from websocket import WebSocket
+
+    link = object.__new__(broadcast._Link)
+    link.ws = cast(WebSocket, Socket())
+    link.events = deque()
+    link.serial = 0
+    assert link.request("GetStreamStatus") == {"outputActive": True}
+    assert list(link.events) == [event()]
+
+
+def test_worker_with_busy_legacy_lock_leaves_stream_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    from contextlib import ExitStack
+
+    if os.name != "nt":
+        pytest.skip("Windows byte-range lock")
+    monkeypatch.setattr(automation, "_helper", lambda: tmp_path)
+    assert not automation.enabled()
+    (tmp_path / "viewer.enabled").touch()
+    assert automation.enabled()
+    cues: list[BroadcastCue] = []
+    with ExitStack() as old:
+        automation.lock_legacy(tmp_path, old)
+        worker = automation.Automation(cues.append)
+        worker.run()
+        assert worker.state == "blocked" and not cues
+    with ExitStack() as replacement:
+        automation.lock_legacy(tmp_path, replacement)
+
+
+def test_reconnect_and_new_broadcast_do_not_start_twice(pair: simulcast.Pairing) -> None:
+    obs = Fake()
+    for i in (10, 60):
+        obs.main = True
+        pair.event(obs.link, event(), i)
+        pair.tick(obs.link, True, i + 1)
+        pair.tick(obs.link, True, i + 2)
+        pair.attach(obs.link)
+        pair.event(obs.link, event(), i + 3)
+        obs.main = False
+        pair.attach(obs.link)
+        pair.tick(obs.link, False, i + 4)
+        pair.tick(obs.link, False, i + 5)
+    assert obs.calls == ["start_output", "start_streaming", "stop_streaming", "stop_output"] * 2
+
+
+def test_collection_cues_respect_user_opt_out_and_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+    from time import monotonic
+
+    from sf6viewer.interfaces.runtime import desktop
+
+    class Bridge:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, str]] = []
+            self.done = threading.Event()
+
+        def set_collection_dispatcher(self, dispatcher: object) -> None:
+            pass
+
+        def run_scheduled_collection(self, key: str, *, collection_reason: str = "MANUAL") -> Row:
+            self.calls.append((key, threading.current_thread().name))
+            if key == "MATCHES":
+                self.done.set()
+            return {"ok": True, "normalized": 1}
+
+        def close(self) -> None:
+            pass
+
+    bridge = Bridge()
+    run = desktop.AutoCollectionScheduler(cast(desktop.NativeLoginBridge, bridge), 30)
+    run.start()
+    try:
+        run.cue(BroadcastCue("live", monotonic()))
+        run.cue(BroadcastCue("finish", monotonic() - 6))
+        assert not bridge.done.wait(0.1) and not bridge.calls
+        run.set_auto_collection_enabled(True)
+        assert bridge.done.wait(1)
+        bridge.done.clear()
+        run.cue(BroadcastCue("rematch", monotonic() - 6))
+        assert bridge.done.wait(1)
+        assert bridge.calls == [
+            (k, "sf6viewer-auto-collection") for k in ["PROFILE", "MATCHES", "MATCHES"]
+        ]
+    finally:
+        run.stop()
+
+
+def test_connected_loop_follows_real_event_order_without_socket(
+    pair: simulcast.Pairing,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+
+    cues: list[BroadcastCue] = []
+    monkeypatch.setattr(automation, "_helper", lambda: pair.root)
+    worker = automation.Automation(cues.append)
+    worker.scope = pair.scope
+
+    class FakeSocket:
+        sock = 1
+
+    class Connected(Fake):
+        ws = FakeSocket()
+
+    session = Connected()
+    session.main = False
+
+    def wake(*args: object) -> None:
+        if not session.calls:
+            session.main = True
+            session.events.append(event())
+        else:
+            worker.stop_event.set()
+
+    import select
+
+    monkeypatch.setattr(select, "select", wake)
+    count = 0
+
+    def frame(link: broadcast._Link) -> tuple[str, bool, int | None]:
+        nonlocal count
+        assert session.main
+        count += 1
+        if count == 3:
+            session.events.append(event("STOPPED"))
+            session.main = False
+        return "match", False, None
+
+    monkeypatch.setattr(automation, "sample", frame)
+    timeout = threading.Timer(5, worker.stop_event.set)
+    timeout.start()
+    try:
+        worker.connected(session.link, pair)
+    finally:
+        timeout.cancel()
+    assert count == 3
+    assert session.calls == [
+        "start_output",
+        "start_streaming",
+        match_hud.FULL,
+        "stop_streaming",
+        "stop_output",
+    ]
+    assert [e.kind for e in cues] == ["live", "begin", "offline"]
+    assert worker.state == "idle"
+
+
+def test_live_handoff_waits_for_both_helpers(tmp_path: Path) -> None:
+    import os
+    from contextlib import ExitStack
+
+    if os.name != "nt":
+        pytest.skip("Windows byte-range lock")
+    for name in ("vertical.disabled", "disabled"):
+        (tmp_path / name).write_bytes(automation.HANDOFF)
+    with ExitStack() as new:
+        automation.lock_legacy(tmp_path, new, ("scenes.lock",))
+        with ExitStack() as old:
+            automation.lock_legacy(tmp_path, old, ("vertical.lock",))
+            assert not automation.claim_outputs(tmp_path, new)
+            assert (tmp_path / "disabled").exists()
+            with ExitStack() as probe:
+                automation.lock_legacy(tmp_path, probe, ("sync.lock",))
+        assert automation.claim_outputs(tmp_path, new)
+        assert not (tmp_path / "disabled").exists()
+        assert not (tmp_path / "vertical.disabled").exists()
+        with ExitStack() as probe:
+            assert not automation.claim_outputs(tmp_path, probe)
+    (tmp_path / "disabled").write_bytes(b"user")
+    with ExitStack() as new:
+        assert automation.claim_outputs(tmp_path, new)
+        assert (tmp_path / "disabled").read_bytes() == b"user"
+
+
+def test_legacy_stream_events_are_ignored(
+    pair: simulcast.Pairing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from contextlib import ExitStack
+
+    obs = Fake()
+    obs.events.append(event())
+    monkeypatch.setattr(automation, "_helper", lambda: pair.root)
+    worker = automation.Automation(lambda _: None)
+    worker.scope = pair.scope
+    monkeypatch.setattr(automation, "claim_outputs", lambda *_: False)
+    monkeypatch.setattr(automation, "sample", lambda _: ("match", False, 0))
+    monkeypatch.setattr(worker.stop_event, "wait", lambda _: worker.stop_event.set())
+    with ExitStack() as stack:
+        worker.locks = stack
+        worker.connected(obs.link, pair)
+    assert not pair.owned and not obs.events
+    assert worker.status()["running"] and worker.status()["legacy"]
+    assert (pair.root / "viewer-status.json").is_file()

@@ -8,6 +8,7 @@ material never cross this boundary.
 
 from __future__ import annotations
 
+import os
 import re
 import socket
 from collections.abc import Callable, Iterator
@@ -71,6 +72,10 @@ from sf6viewer.infrastructure.db.unit_of_work import SqlAlchemyUnitOfWorkFactory
 from sf6viewer.infrastructure.logging import JsonlLogSink
 from sf6viewer.infrastructure.storage.app_paths import AppPaths
 from sf6viewer.interfaces.api import create_read_api
+from sf6viewer.interfaces.runtime import automation
+from sf6viewer.interfaces.runtime.broadcast import Broadcast
+from sf6viewer.interfaces.runtime.collection_clock import BroadcastCue, CollectionClock
+from sf6viewer.interfaces.runtime.updates import ViewerUpdates
 
 LOOPBACK_HOST = "127.0.0.1"
 LOOPBACK_PORT = 8000
@@ -99,9 +104,11 @@ class DesktopStartupError(RuntimeError):
 
 
 class NativeLoginBridge:
-    """Expose only a minimal, safe native sign-in operation to pywebview."""
+    """Desktop operations kept off the public browser-source API."""
 
     def __init__(self, paths: AppPaths, session_factory: Callable[[], Session]) -> None:
+        self._broadcast = Broadcast()
+        self._viewer_updates = ViewerUpdates()
         self._paths = paths
         self._session_factory = session_factory
         self._log_sink = JsonlLogSink(paths.logs_dir)
@@ -121,6 +128,14 @@ class NativeLoginBridge:
         self._capture_browser = PersistentBucklerBrowser()
         self._collection_dispatcher: Callable[[str], dict[str, bool | str | int]] | None = None
         self._auto_collection_controller: Callable[[bool], None] | None = None
+
+    def broadcast_status(self) -> dict[str, object]:
+        return self._broadcast.poll()
+
+    def broadcast_scene(self, target: str, expected: str) -> dict[str, object]:
+        if not isinstance(target, str) or not isinstance(expected, str):
+            return {"state": "blocked"}
+        return self._broadcast.poll(target, expected)
 
     def login(self) -> dict[str, bool | str]:
         """Discover and authenticate the account without exposing browser state."""
@@ -253,6 +268,8 @@ class NativeLoginBridge:
                 "ok": True,
                 "enabled": enabled,
                 "interval_seconds": interval_seconds,
+                **({"broadcast_sync": True} if self._broadcast.automation_status
+                   and self._broadcast.automation_status()["running"] else {}),
                 **self._collection_outcomes(),
             }
         except Exception:
@@ -300,6 +317,8 @@ class NativeLoginBridge:
                 "ok": True,
                 "enabled": enabled,
                 "interval_seconds": interval_seconds,
+                **({"broadcast_sync": True} if self._broadcast.automation_status
+                   and self._broadcast.automation_status()["running"] else {}),
                 **self._collection_outcomes(),
             }
         except Exception:
@@ -411,7 +430,7 @@ class NativeLoginBridge:
                     uow.ingestions.add(
                         IngestionRecord(
                             id=ingestion_id, job_id=job_id, account_id=1, kind="LIVE",
-                            parser_version="buckler-profile-v1", state="NORMALIZING",
+                            parser_version="buckler-profile-v2", state="NORMALIZING",
                             started_at_ms=captured.fetched_at_ms, finished_at_ms=None,
                             raw_count=0, normalized_count=0, duplicate_count=0,
                             quarantine_count=0, error_code=None, diagnostic_id=None,
@@ -429,6 +448,8 @@ class NativeLoginBridge:
                         JobState.SUCCEEDED if normalized else JobState.SUCCEEDED_WITH_WARNINGS,
                     )
                     uow.commit()
+            if normalized:
+                self._viewer_updates.publish()
             return {"ok": True, "status": "NORMALIZED" if normalized else "QUARANTINED"}
         except DomainError as error:
             return {"ok": False, "code": error.code}
@@ -455,11 +476,42 @@ class NativeLoginBridge:
                 lambda job_id: self._collect_profile(job_id, collection_reason=collection_reason),
             )
         if key == "MATCHES":
-            return self._admit_collection(
+            result = self._admit_collection(
                 "MATCHES",
                 lambda job_id: self._collect_matches(job_id, collection_reason=collection_reason),
             )
+            # Publish the committed scoreboard before the optional rating lookup.
+            # Both requests stay on the single browser-owning thread.
+            if result.get("ok") is True and "normalized" in result:
+                inserted = int(result["normalized"]) > 0
+                if inserted:
+                    self._viewer_updates.publish()
+                    if self._refresh_rating(collection_reason):
+                        result["rating_pending"] = True
+            return result
         return {"ok": False, "code": "INTERNAL.UNEXPECTED"}
+
+    def _refresh_rating(self, reason: str) -> bool:
+        # Request one delayed profile-only retry for a stale banner. A failed
+        # profile read never changes the result of a committed match job.
+        try:
+            outcome = self.run_scheduled_collection("PROFILE", collection_reason=reason)
+            if outcome.get("status") == "NORMALIZED":
+                with self._session_factory() as db:
+                    profile = db.scalar(select(ProfileSnapshotModel).where(
+                        ProfileSnapshotModel.account_id == 1
+                    ).order_by(ProfileSnapshotModel.observed_at_ms.desc()).limit(1))
+                    match = db.scalar(select(MatchModel).where(
+                        MatchModel.account_id == 1
+                    ).order_by(MatchModel.occurred_at_ms.desc()).limit(1))
+                    return bool(
+                        profile and match and match.my_mr
+                        and profile.character == match.my_character
+                        and profile.mr == match.my_mr
+                    )
+        except Exception:
+            return False
+        return False
 
     def _request_collection(self, key: str) -> dict[str, bool | str | int]:
         dispatcher = self._collection_dispatcher
@@ -845,6 +897,7 @@ class NativeLoginBridge:
 
     def close(self) -> None:
         """Close the app-owned collection browser during desktop shutdown."""
+        self._broadcast.close()
         with self._lock:
             self._capture_browser.close()
 
@@ -864,7 +917,7 @@ class AutoCollectionScheduler:
         self._stopped = Event()
         self._thread: Thread | None = None
         self._manual_requests: Queue[
-            _AutoCollectionRequest | _AutoCollectionStateChanged | None
+            _AutoCollectionRequest | _AutoCollectionStateChanged | BroadcastCue | None
         ] = Queue()
         self._automatic_state_lock = Lock()
         self._automatic_enabled = automatic_enabled
@@ -881,6 +934,11 @@ class AutoCollectionScheduler:
         self._manual_requests.put(None)
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=5.0)
+
+    def cue(self, event: BroadcastCue) -> None:
+        """Post timing only. Collection still runs on the single Playwright owner."""
+        if not self._stopped.is_set():
+            self._manual_requests.put(event)
 
     def request(self, key: str) -> dict[str, bool | str | int]:
         """Run a manual request on the browser-owning scheduler thread."""
@@ -908,12 +966,13 @@ class AutoCollectionScheduler:
             return self._automatic_enabled
 
     def _run(self) -> None:
-        next_automatic_at = monotonic()
+        clock = CollectionClock(self._interval_seconds, monotonic())
         profile_pending = True
+        rating_due = float("inf")
         try:
             while not self._stopped.is_set():
                 timeout = (
-                    max(0.0, next_automatic_at - monotonic())
+                    max(0.0, min(clock.due, rating_due) - monotonic())
                     if self._automatic_collection_enabled()
                     else None
                 )
@@ -922,10 +981,13 @@ class AutoCollectionScheduler:
                 except Empty:
                     request = None
 
+                if isinstance(request, BroadcastCue):
+                    clock.signal(request, self._automatic_collection_enabled())
+                    continue
                 if request is _AUTO_COLLECTION_STATE_CHANGED:
-                    if self._automatic_collection_enabled():
-                        next_automatic_at = monotonic()
-                    else:
+                    rating_due = float("inf")
+                    clock.reset(monotonic())
+                    if not self._automatic_collection_enabled():
                         # Playwright belongs to this scheduler thread.  Closing
                         # here releases the visible Chrome window without
                         # racing a current capture on another thread.
@@ -937,9 +999,17 @@ class AutoCollectionScheduler:
                     result.update(self._bridge.run_scheduled_collection(key))
                     if key == "PROFILE" and result.get("ok") is True:
                         profile_pending = False
+                        rating_due = float("inf")
+                    elif key == "MATCHES" and result.get("normalized"):
+                        rating_due = (monotonic() + 5 if result.get("rating_pending")
+                                      else float("inf"))
                     completed.set()
                     if self._automatic_collection_enabled():
-                        next_automatic_at = monotonic() + self._interval_seconds
+                        if key == "MATCHES":
+                            clock.complete(monotonic(), result.get("ok") is True,
+                                           int(result.get("normalized", 0)) > 0)
+                        elif not clock.live:
+                            clock.due = monotonic() + self._interval_seconds
                     else:
                         self._bridge.close()
                     continue
@@ -947,6 +1017,10 @@ class AutoCollectionScheduler:
                 if self._stopped.is_set():
                     break
                 if not self._automatic_collection_enabled():
+                    continue
+                if rating_due <= monotonic() and rating_due < clock.due:
+                    rating_due = float("inf")
+                    self._bridge.run_scheduled_collection("PROFILE", collection_reason="SCHEDULED")
                     continue
                 if profile_pending:
                     profile_result = self._bridge.run_scheduled_collection(
@@ -957,15 +1031,19 @@ class AutoCollectionScheduler:
                     match_result = self._bridge.run_scheduled_collection(
                         "MATCHES", collection_reason="SCHEDULED"
                     )
+                    if match_result.get("normalized"):
+                        rating_due = (monotonic() + 5 if match_result.get("rating_pending")
+                                      else float("inf"))
                     if match_result.get("code") in {
                         "SESSION.MISSING",
                         "SESSION.EXPIRED",
                         "SESSION.ACCOUNT_MISMATCH",
                     }:
                         profile_pending = True
+                    clock.complete(monotonic(), match_result.get("ok") is True,
+                                   int(match_result.get("normalized", 0)) > 0)
                 elif not self._automatic_collection_enabled():
                     self._bridge.close()
-                next_automatic_at = monotonic() + self._interval_seconds
         finally:
             self._bridge.close()
             while True:
@@ -1035,6 +1113,7 @@ class LoopbackServer:
     """A Uvicorn server that owns one already-bound IPv4 loopback socket."""
 
     def __init__(self, app: FastAPI) -> None:
+        self._updates: ViewerUpdates | None = getattr(app.state, "viewer_updates", None)
         self._socket = _bind_loopback_socket()
         self._server = uvicorn.Server(
             uvicorn.Config(
@@ -1082,6 +1161,8 @@ class LoopbackServer:
 
     def stop(self, timeout_seconds: float = SERVER_STOP_TIMEOUT_SECONDS) -> None:
         """Request Uvicorn shutdown and wait a bounded time for the server thread."""
+        if self._updates is not None:
+            self._updates.closed.set()
         self._server.should_exit = True
         thread = self._thread
         if thread is not None and thread.is_alive():
@@ -1138,6 +1219,7 @@ def _compose_application(session_factory: Callable[[], Session]) -> FastAPI:
         raise DesktopStartupError("The desktop application bundle is unavailable.")
 
     app = create_read_api(session_factory)
+    ViewerUpdates().attach(app)
     app.mount(
         "/ui",
         StaticFiles(directory=str(assets_directory), html=False, check_dir=True),
@@ -1157,6 +1239,7 @@ def _open_desktop_window(url: str, *, js_api: object) -> None:
         height=800,
         min_size=(900, 600),
         js_api=js_api,
+        minimized=os.environ.get("SF6VIEWER_BACKGROUND_START") == "1",
     )
     webview.start(debug=False, http_server=False, private_mode=True)
 
@@ -1198,6 +1281,7 @@ def run_desktop() -> int:
     server: LoopbackServer | None = None
     bridge: NativeLoginBridge | None = None
     scheduler: AutoCollectionScheduler | None = None
+    worker: automation.Automation | None = None
 
     try:
         paths = AppPaths.from_windows_local_app_data()
@@ -1209,6 +1293,7 @@ def run_desktop() -> int:
         server = LoopbackServer(application)
         server.start()
         bridge = NativeLoginBridge(paths, session_factory)
+        bridge._viewer_updates = application.state.viewer_updates
         # Only the process owning the fixed loopback port may reconcile jobs.
         # Keep this out of bridge construction and before starting new work.
         bridge._recover_interrupted_collections()
@@ -1226,6 +1311,10 @@ def run_desktop() -> int:
         )
         bridge.set_auto_collection_controller(scheduler.set_auto_collection_enabled)
         scheduler.start()
+        if automation.enabled():
+            worker = automation.Automation(scheduler.cue)
+            bridge._broadcast.automation_status = worker.status
+            worker.thread.start()
         _open_desktop_window(
             server.dashboard_url,
             js_api=bridge,
@@ -1238,6 +1327,8 @@ def run_desktop() -> int:
             return 1
         raise
     finally:
+        if worker is not None:
+            worker.stop()
         if scheduler is not None:
             scheduler.stop()
         if bridge is not None:

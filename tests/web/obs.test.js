@@ -9,7 +9,7 @@ const vm = require("node:vm");
 const webRoot = path.join(__dirname, "../../src/sf6viewer/interfaces/web");
 const flush = () => new Promise(setImmediate);
 
-function overlayHarness() {
+function overlayHarness(events = null) {
   const elements = new Map();
   const timers = new Map();
   const requests = [];
@@ -47,6 +47,10 @@ function overlayHarness() {
       return nextFetch(options);
     }
   });
+  if (events) {
+    context.EventSource = class { constructor() { events.source = this; } };
+    context.addEventListener = (name, fn) => { events[name] = fn; };
+  }
   context.window = context;
   for (const script of ["viewer-metrics.js", "dashboard-controller.js", "obs.js"]) {
     vm.runInContext(fs.readFileSync(path.join(webRoot, script), "utf8"), context);
@@ -107,3 +111,44 @@ for (const phase of ["request", "body"]) {
     assert.equal(overlay.node("overlay-status").textContent, "연결됨");
   });
 }
+
+test("a commit during a request is rendered immediately without overlapping reads", async () => {
+  const events = {};
+  const overlay = overlayHarness(events);
+  await flush();
+  let complete;
+  overlay.setFetch(() => new Promise(resolve => { complete = resolve; }));
+  events.source.onmessage();
+  await flush();
+  events.source.onmessage();
+  events.source.onmessage();
+  assert.equal(overlay.requests.length, 2);
+  overlay.setFetch(async () => overlay.good(5));
+  complete(overlay.good(4));
+  await flush();
+  assert.equal(overlay.requests.length, 3);
+  assert.equal(overlay.node("total-record").textContent, "5W 1L");
+  overlay.setFetch(async () => overlay.good(6));
+  events.obsSourceActiveChanged({detail: {active: true}});
+  await flush();
+  assert.equal(overlay.node("total-record").textContent, "6W 1L");
+});
+
+test("the overlay clearly labels current MR separately from the session change", async () => {
+  const overlay = overlayHarness();
+  await flush();
+  const p = await overlay.good().json();
+  p.viewer_profile = {mr:1716};
+  p.session = {current_mr:1716,delta:0};
+  p.latest_match = {mr_delta_status:"profile"};
+  overlay.setFetch(async () => ({ok:true, json:async()=>p}));
+  overlay.poll();
+  await flush();
+  assert.equal(overlay.node("obs-current-mr").textContent,"1716 MR");
+  assert.equal(overlay.node("obs-mr-delta").textContent,"0 MR");
+  p.latest_match.mr_delta_status = "pending";
+  overlay.poll();
+  await flush();
+  assert.equal(overlay.node("obs-mr-delta").textContent,"MR 확인 중");
+  assert.equal(overlay.node("obs-current-mr").textContent,"MR TREND");
+});

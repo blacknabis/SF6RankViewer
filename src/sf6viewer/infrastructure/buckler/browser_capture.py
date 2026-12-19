@@ -1,5 +1,6 @@
 """Shared visible-browser lifecycle and response validation for Buckler capture."""
 
+import os
 from collections.abc import Callable
 from contextlib import suppress
 from typing import TypeVar, cast
@@ -21,12 +22,14 @@ CaptureResult = TypeVar("CaptureResult")
 
 def launch_visible_system_browser(playwright: Playwright) -> Browser:
     """Use a normal installed browser; Buckler rejects the headless capture flow."""
+    background = os.environ.get("SF6VIEWER_BACKGROUND_START") == "1"
+    args = ["--start-minimized"] if background else None
     for channel in ("chrome", "msedge"):
         try:
-            return playwright.chromium.launch(headless=False, channel=channel)
+            return playwright.chromium.launch(headless=False, channel=channel, args=args)
         except Exception:
             continue
-    return playwright.chromium.launch(headless=False)
+    return playwright.chromium.launch(headless=False, args=args)
 
 
 def require_collectable_response(response: Response | None) -> None:

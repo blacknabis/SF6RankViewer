@@ -11,11 +11,31 @@ from sf6viewer.infrastructure.db.models import (
     IngestionRunModel,
     MatchModel,
     MatchObservationModel,
+    ProfileSnapshotModel,
     RawRecordModel,
 )
 
-MrDeltaStatus = Literal["estimated", "pending", "unavailable"]
+MrDeltaStatus = Literal["profile", "estimated", "pending", "unavailable"]
 MatchEvidenceRow = tuple[MatchModel, MatchModel | None, bool, bool]
+
+
+def post_match_mr(
+    match: MatchModel | None, profile: ProfileSnapshotModel | None, *, ambiguous: bool,
+) -> int | None:
+    """Only the newest replay may be paired with a subsequent profile observation."""
+    if match is None or profile is None or ambiguous or match.account_id != profile.account_id:
+        return None
+    if (
+        not match.my_mr or not profile.mr or not profile.character
+        or profile.character.strip() != match.my_character.strip()
+        or profile.observed_at_ms <= max(match.occurred_at_ms, match.created_at_ms)
+    ):
+        return None
+    # The banner can lag behind the replay. Never claim a stale zero or wrong sign.
+    change = profile.mr - match.my_mr
+    if (match.result == "WIN" and change > 0) or (match.result == "LOSE" and change < 0):
+        return profile.mr
+    return None
 
 
 def estimate_match_delta(

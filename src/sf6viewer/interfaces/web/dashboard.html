@@ -6,10 +6,12 @@
     <meta name="color-scheme" content="dark">
     <title>SF6Viewer</title>
     <link rel="stylesheet" href="/ui/dashboard.css">
+    <link rel="stylesheet" href="/ui/broadcast.css">
     <script src="/ui/viewer-metrics.js" defer></script>
     <script src="/ui/dashboard-controller.js" defer></script>
     <script src="/ui/dashboard-viewer.js" defer></script>
     <script src="/ui/dashboard.js" defer></script>
+    <script src="/ui/broadcast.js" defer></script>
   </head>
   <body>
     <a class="skip-link" href="#content">본문으로 건너뛰기</a>
@@ -25,6 +27,32 @@
       </div>
     </header>
 
+    <aside class="broadcast" id="broadcast" aria-label="OBS 방송 상태" hidden>
+      <button class="cast-header" id="cast-toggle" type="button" aria-expanded="false" aria-controls="cast-body">
+        <strong><span class="cast-light" aria-hidden="true"></span> OBS 방송</strong>
+        <span id="cast-summary">연결 확인 중</span>
+        <span class="cast-meta" id="cast-meta"></span>
+      </button>
+      <p id="cast-alert" role="alert" hidden></p>
+      <div id="cast-body" hidden>
+        <div class="cast-outputs">
+          <div id="cast-cz"><strong>치지직</strong><span></span><small></small></div>
+          <div id="cast-yt"><strong>유튜브 가로</strong><span></span><small></small></div>
+          <div id="cast-vertical"><strong>유튜브 세로</strong><span></span><small></small></div>
+        </div>
+        <div class="cast-controls">
+          <div>
+            <strong id="cast-scene"></strong>
+            <small id="cast-auto"></small>
+          </div>
+          <div class="cast-actions" role="group" aria-label="OBS 송출 장면 즉시 전환">
+            <button id="cast-rank" type="button" disabled>① 전적</button>
+            <button id="cast-game" type="button" disabled>② 전체화면</button>
+          </div>
+        </div>
+        <small id="cast-hint" role="status"></small>
+      </div>
+    </aside>
     <nav class="tab-navigation" aria-label="대시보드 화면">
       <div class="tab-list" role="tablist" aria-label="대시보드 탭">
         <button id="tab-viewer" class="tab-button" type="button" role="tab" aria-controls="panel-viewer" aria-selected="true" tabindex="0">📊 실시간 뷰어</button>

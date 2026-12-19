@@ -106,7 +106,8 @@
     if (autoStatus.last_success_at_ms === 0) return "pending";
     // Allow two missed checks before showing a delay; persisted success from
     // an earlier session must not keep the recording indicator live forever.
-    return nowMs - autoStatus.last_success_at_ms > autoStatus.interval_seconds * 3_000
+    const cadence = autoStatus.broadcast_sync === true ? Math.max(120, autoStatus.interval_seconds) : autoStatus.interval_seconds;
+    return nowMs - autoStatus.last_success_at_ms > cadence * 3_000
       ? "stale" : "live";
   }
 

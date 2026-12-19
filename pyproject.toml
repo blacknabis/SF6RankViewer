@@ -5,6 +5,8 @@ requires-python = ">=3.12.13"
 dependencies = [
     "alembic>=1.18.5",
     "fastapi>=0.139.2",
+    "numpy>=2",
+    "pillow>=11",
     "playwright>=1.61.0",
     "psutil>=7.2.2",
     "pydantic>=2.13.4",
@@ -14,6 +16,7 @@ dependencies = [
     "tzdata>=2026.3",
     "ulid-py>=1.1.0",
     "uvicorn>=0.51.0",
+    "websocket-client>=1.8,<2",
 ]
 
 [dependency-groups]

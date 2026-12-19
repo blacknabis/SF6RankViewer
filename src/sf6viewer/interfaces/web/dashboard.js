@@ -311,6 +311,10 @@ function applyAutoCollectionStatus(result) {
       stale: "예정된 자동 수집이 지연되고 있습니다. 로그인 상태와 Buckler 연결을 확인하세요.",
       live: `자동 전적 수집이 실행 중입니다. 최근 대전을 ${interval}초마다 확인합니다.`
     };
+    if (result.broadcast_sync === true) {
+      messages.live = "방송 연동 중 · 경기 종료와 재대결에 맞춰 전적을 확인합니다.";
+      messages.pending = "방송 연동 중 · 첫 수집 결과를 기다리고 있습니다.";
+    }
     setAutoCollectionStatus(`${messages[collectionState]} ${successText}`);
   }
 }
@@ -863,4 +867,5 @@ window.setTimeout(() => {
   void restoreViewerPreferences();
 }, 0);
 void refresh();
+metrics.watchUpdates(window, refresh);
 window.setInterval(() => { void refresh(); }, POLL_INTERVAL_MS);

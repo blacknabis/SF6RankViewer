@@ -1020,3 +1020,54 @@ def test_history_projects_newest_100_non_null_points_chronologically_and_securel
         return keys
 
     assert forbidden_keys.isdisjoint(nested_keys(history))
+
+
+@pytest.mark.parametrize(("result", "end"), [("WIN", 1678), ("LOSE", 1663)])
+def test_last_game_profile_mr_and_restart(
+    viewer_database: tuple[sessionmaker[Session], Engine], result: str, end: int
+) -> None:
+    factory, _ = viewer_database
+    with TestClient(create_read_api(factory, started_at_ms=1000)) as client:
+        with factory() as db:
+            _add_match(db, suffix="last", occurred_at_ms=1100, character="야스민",
+                       mr=1670, lp=None, result=result)
+            db.commit()
+        waiting = client.get("/api/v1/obs").json()
+        assert waiting["latest_match"]["mr_delta_status"] == "pending"
+        assert waiting["statistics"]["opponent_player"]["losses"] == int(result == "LOSE")
+        with factory() as db:
+            _add_profile(db, suffix="later", observed_at_ms=1200, display_name="Player",
+                         character="야스민", rank_name="MASTER", mr=end, lp=None)
+            db.commit()
+        data = client.get("/api/v1/obs").json()
+        feed = client.get("/api/v1/matches/latest").json()["items"][0]
+        assert feed == data["latest_match"]
+        assert feed["mr_delta_status"] == "profile" and feed["mr_delta"] == end - 1670
+        assert feed["my_mr"] == data["mr_history"][-1]["mr"] == 1670
+        assert data["viewer_profile"]["mr"] == data["session"]["current_mr"] == end
+        assert data["session"]["delta"] == end - 1670
+        assert data["statistics"] == waiting["statistics"]
+    with TestClient(create_read_api(factory, started_at_ms=2000)) as client:
+        session = client.get("/api/v1/obs").json()["session"]
+        assert session["current_mr"] == session["baseline_mr"] == end
+        assert session["delta"] == 0
+
+
+@pytest.mark.parametrize(("name", "at", "rating"), [
+    ("류", 1200, 1678), ("야스민", 1099, 1678), ("야스민", 1200, 1670),
+    ("야스민", 1200, 1662), ("야스민", 1200, None)
+])
+def test_unconfirmed_profile_does_not_create_delta(
+    viewer_database: tuple[sessionmaker[Session], Engine], name: str, at: int, rating: int | None
+) -> None:
+    factory, _ = viewer_database
+    with factory() as db:
+        _add_match(db, suffix="last", occurred_at_ms=1100, character="야스민",
+                   mr=1670, lp=None, result="WIN")
+        _add_profile(db, suffix="unverified", observed_at_ms=at, display_name="Player",
+                     character=name, rank_name="MASTER", mr=rating, lp=None)
+        db.commit()
+    with TestClient(create_read_api(factory, started_at_ms=2000)) as client:
+        data = client.get("/api/v1/obs").json()
+        assert data["latest_match"]["mr_delta_status"] == "pending"
+        assert data["latest_match"]["mr_delta"] is None

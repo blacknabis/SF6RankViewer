@@ -31,6 +31,7 @@ from sf6viewer.interfaces.api.match_delta import (
     MrDeltaStatus,
     estimate_match_delta,
     matches_with_mr_evidence,
+    post_match_mr,
 )
 from sf6viewer.interfaces.api.viewer_projection import (
     ObsMatchupSummary,
@@ -266,11 +267,13 @@ def _page_metadata(total: int | None, page: int, page_size: int) -> PageMetadata
 
 def _match_response(
     model: MatchModel, *, following: MatchModel | None = None,
-    witnessed: bool = False, ambiguous: bool = False,
+    witnessed: bool = False, ambiguous: bool = False, post_mr: int | None = None,
 ) -> MatchResponse:
     mr_delta, mr_delta_status = estimate_match_delta(
         model, following, witnessed=witnessed, ambiguous=ambiguous,
     )
+    if post_mr is not None and model.my_mr is not None and mr_delta_status == "pending":
+        mr_delta, mr_delta_status = post_mr - model.my_mr, "profile"
     return MatchResponse(
         id=model.id,
         occurred_at_ms=model.occurred_at_ms,
@@ -285,6 +288,15 @@ def _match_response(
         result=cast(MatchResult, model.result),
         mr_delta=mr_delta,
         mr_delta_status=mr_delta_status,
+    )
+
+
+def _latest_profile(session: Session) -> ProfileSnapshotModel | None:
+    return session.scalar(
+        select(ProfileSnapshotModel)
+        .where(ProfileSnapshotModel.account_id == 1)
+        .order_by(ProfileSnapshotModel.observed_at_ms.desc(), ProfileSnapshotModel.id.desc())
+        .limit(1)
     )
 
 
@@ -491,12 +503,15 @@ def create_read_api(
         records = session.execute(
             statement.limit(page_size).offset((page - 1) * page_size)
         ).all()
+        profile = _latest_profile(session) if page == 1 and records else None
         return MatchPage(
             items=tuple(
                 _match_response(
                     record, following=following, witnessed=witnessed, ambiguous=ambiguous,
+                    post_mr=(post_match_mr(record, profile, ambiguous=ambiguous)
+                             if index == 0 else None),
                 )
-                for record, following, witnessed, ambiguous in records
+                for index, (record, following, witnessed, ambiguous) in enumerate(records)
             ),
             page=_page_metadata(
                 session.scalar(
@@ -613,12 +628,7 @@ def create_read_api(
     def obs_overlay(session: Annotated[Session, Depends(get_session)]) -> ObsResponse:
         """Return V1-style broadcast statistics without exposing private source data."""
 
-        latest_profile = session.scalar(
-            select(ProfileSnapshotModel)
-            .where(ProfileSnapshotModel.account_id == 1)
-            .order_by(ProfileSnapshotModel.observed_at_ms.desc(), ProfileSnapshotModel.id.desc())
-            .limit(1)
-        )
+        latest_profile = _latest_profile(session)
         recent_limit = 100
         reset_at_ms = _match_reset_at_ms(session)
         latest_match_row = session.execute(
@@ -627,6 +637,7 @@ def create_read_api(
         latest_match, following_match, witnessed, ambiguous = (
             latest_match_row if latest_match_row is not None else (None, None, False, False)
         )
+        post_mr = post_match_mr(latest_match, latest_profile, ambiguous=ambiguous)
         active_character = _resolve_active_character(latest_match, latest_profile)
         char_filter = (
             (MatchModel.my_character == active_character,)
@@ -684,10 +695,11 @@ def create_read_api(
                 latest_profile=latest_profile,
                 active_character=active_character,
                 latest_character_match=recent_matches[0] if recent_matches else None,
+                post_mr=post_mr,
             ),
             latest_match=(
                 _match_response(
-                    latest_match, following=following_match,
+                    latest_match, following=following_match, post_mr=post_mr,
                     witnessed=witnessed, ambiguous=ambiguous,
                 )
                 if latest_match is not None
@@ -708,6 +720,8 @@ def create_read_api(
             ),
             session=viewer_session_tracker.project(
                 session,
+                post_mr=post_mr,
+                prior_match=latest_match,
                 active_character=active_character,
                 reset_at_ms=reset_at_ms,
             ),
