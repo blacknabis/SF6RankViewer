@@ -130,7 +130,8 @@ def _last_switch() -> Data:
 
 
 class Broadcast:
-    def __init__(self) -> None:
+    def __init__(self, config: Data | None = None) -> None:
+        self.config = config
         self.automation_status: Callable[[], Data] | None = None
         self._lock = Lock()
         self._link: _Link | None = None
@@ -158,12 +159,16 @@ class Broadcast:
 
     def _read(self, link: _Link, target: str | None, expected: str | None) -> Data:
         req = link.request
-        if req("GetSceneCollectionList")["currentSceneCollectionName"] != "SF6":
+        collection = self.config["collection"] if self.config else "SF6"
+        if req("GetSceneCollectionList")["currentSceneCollectionName"] != collection:
             self._previous.clear()
             return {"state": "collection"}
         studio = req("GetStudioModeEnabled")["studioModeEnabled"]
         profile = req("GetProfileList")["currentProfileName"]
-        scope = json.loads((_helper() / "scope.json").read_text(encoding="utf-8-sig"))
+        scope = self.config or json.loads(
+            (_helper() / "scope.json").read_text(encoding="utf-8-sig")
+        )
+        scenes = self.config["scenes"] if self.config else SCENES
         if profile != scope["profile"]:
             self._previous.clear()
             return {"state": "profile"}
@@ -172,26 +177,36 @@ class Broadcast:
         if target is not None:
             if (
                 studio
-                or target not in SCENES
-                or expected not in SCENES
-                or scene != SCENES[expected]
+                or target not in scenes
+                or expected is None
+                or expected not in scenes
+                or scene != scenes[expected]
                 or target == expected
             ):
                 action = "blocked"
             else:
-                req("SetCurrentProgramScene", sceneName=SCENES[target])
+                req("SetCurrentProgramScene", sceneName=scenes[target])
                 scene = req("GetCurrentProgramScene")["currentProgramSceneName"]
-                action = "changed" if scene == SCENES[target] else "pending"
-        current = next((key for key, name in SCENES.items() if name == scene), "other")
+                action = "changed" if scene == scenes[target] else "pending"
+        current = next((key for key, name in scenes.items() if name == scene), "other")
         stats = req("GetStats")
         outputs = {o["outputName"]: o["outputActive"] for o in req("GetOutputList")["outputs"]}
         rows: Data = {}
         for key, name in OUTPUTS.items():
-            if not outputs.get(name):
+            if self.config and key != "cz" and not self.config[
+                "youtube" if key == "yt" else "vertical"
+            ]:
+                continue
+            if self.config and key == "cz":
+                info = req("GetStreamStatus")
+            elif outputs.get(name):
+                info = req("GetOutputStatus", outputName=name)
+            else:
+                info = {"outputActive": False}
+            if not info["outputActive"]:
                 self._previous.pop(key, None)
                 rows[key] = {"active": False}
                 continue
-            info = req("GetOutputStatus", outputName=name)
             now = monotonic()
             count = int(info["outputBytes"])
             drops = int(info["outputSkippedFrames"])
@@ -211,6 +226,8 @@ class Broadcast:
             }
         return {
             "state": "ok",
+            "switch": bool(scenes),
+            "custom": self.config is not None,
             "scene": current,
             "studio": bool(studio),
             "action": action,

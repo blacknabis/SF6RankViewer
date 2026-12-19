@@ -75,6 +75,7 @@ from sf6viewer.interfaces.api import create_read_api
 from sf6viewer.interfaces.runtime import automation
 from sf6viewer.interfaces.runtime.broadcast import Broadcast
 from sf6viewer.interfaces.runtime.collection_clock import BroadcastCue, CollectionClock
+from sf6viewer.interfaces.runtime.obs_setup import ObsSetup
 from sf6viewer.interfaces.runtime.updates import ViewerUpdates
 
 LOOPBACK_HOST = "127.0.0.1"
@@ -107,7 +108,8 @@ class NativeLoginBridge:
     """Desktop operations kept off the public browser-source API."""
 
     def __init__(self, paths: AppPaths, session_factory: Callable[[], Session]) -> None:
-        self._broadcast = Broadcast()
+        self._obs_setup = ObsSetup(paths.root)
+        self._broadcast = Broadcast(self._obs_setup.active)
         self._viewer_updates = ViewerUpdates()
         self._paths = paths
         self._session_factory = session_factory
@@ -129,10 +131,23 @@ class NativeLoginBridge:
         self._collection_dispatcher: Callable[[str], dict[str, bool | str | int]] | None = None
         self._auto_collection_controller: Callable[[bool], None] | None = None
 
+    def obs_preferences(self) -> dict[str, object]:
+        return self._obs_setup.status()
+
+    def obs_inspect(self, outputs: bool = False) -> dict[str, object]:
+        return self._obs_setup.inspect(outputs)
+
+    def obs_save(self, options: dict[str, object]) -> dict[str, object]:
+        return self._obs_setup.save(options)
+
     def broadcast_status(self) -> dict[str, object]:
+        if not self._obs_setup.legacy and self._obs_setup.active is None:
+            return {"state": "disabled"}
         return self._broadcast.poll()
 
     def broadcast_scene(self, target: str, expected: str) -> dict[str, object]:
+        if not self._obs_setup.legacy and self._obs_setup.active is None:
+            return {"state": "disabled"}
         if not isinstance(target, str) or not isinstance(expected, str):
             return {"state": "blocked"}
         return self._broadcast.poll(target, expected)
@@ -1311,8 +1326,12 @@ def run_desktop() -> int:
         )
         bridge.set_auto_collection_controller(scheduler.set_auto_collection_enabled)
         scheduler.start()
-        if automation.enabled():
-            worker = automation.Automation(scheduler.cue)
+        setup = bridge._obs_setup
+        if setup.active is not None or automation.enabled():
+            worker = automation.Automation(
+                scheduler.cue, config=setup.active,
+                runtime=setup.runtime if setup.active else None,
+            )
             bridge._broadcast.automation_status = worker.status
             worker.thread.start()
         _open_desktop_window(

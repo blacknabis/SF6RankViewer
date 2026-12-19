@@ -12,6 +12,8 @@
     <script src="/ui/dashboard-viewer.js" defer></script>
     <script src="/ui/dashboard.js" defer></script>
     <script src="/ui/broadcast.js" defer></script>
+    <link rel="stylesheet" href="/ui/obs-setup.css">
+    <script src="/ui/obs-setup.js" defer></script>
   </head>
   <body>
     <a class="skip-link" href="#content">본문으로 건너뛰기</a>
@@ -58,6 +60,11 @@
         <button id="tab-viewer" class="tab-button" type="button" role="tab" aria-controls="panel-viewer" aria-selected="true" tabindex="0">📊 실시간 뷰어</button>
         <button id="tab-manage" class="tab-button" type="button" role="tab" aria-controls="panel-manage" aria-selected="false" tabindex="-1">⚙️ 수집/연결 관리</button>
       </div>
+      <button id="setup-open" class="setup-outline" type="button" aria-haspopup="dialog" hidden>
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path d="M3 6h5m4 0h9M3 18h9m4 0h5M10 3v6m4 6v6M3 12h12m4 0h2m-4-3v6"/>
+        </svg> OBS 연동 설정
+      </button>
     </nav>
 
     <main id="content" tabindex="-1">
@@ -287,5 +294,55 @@
         </section>
       </section>
     </main>
+    <dialog id="setup-dialog" aria-labelledby="setup-title">
+      <header class="setup-head">
+        <div><h2 id="setup-title">OBS 연동 설정</h2>
+          <p>전적만 표시하려면 수집/연결 관리에서 브라우저 소스 URL을 복사하세요.</p></div>
+        <button id="setup-close" type="button" aria-label="닫기" class="setup-outline">×</button>
+      </header>
+      <div class="setup-scroll">
+        <p id="setup-protection" class="setup-notice" hidden></p>
+        <div class="setup-line">
+          <div><strong id="setup-status">OBS 연결 확인</strong>
+            <p id="setup-context">OBS에서 사용할 프로필과 장면 모음을 먼저 선택하세요.</p></div>
+          <button type="button" id="setup-scan" class="setup-outline">연결 확인</button>
+        </div>
+        <p id="setup-help">OBS 도구 메뉴에서 WebSocket 서버와 인증을 켜세요. 비밀번호는 OBS에서만 관리합니다.</p>
+        <fieldset id="setup-options">
+          <div class="setup-group">
+            <label class="setup-toggle"><input id="setup-switch" type="checkbox">대전 화면 자동 전환</label>
+            <p>방송 중 게임 화면을 분석해 대전에서는 전체 화면을, 트레이닝과 메뉴에서는 전적 화면을 표시합니다.</p>
+            <div id="setup-mapping" hidden>
+              <div class="setup-columns">
+                <label>① 대기 · 전적 장면<select id="setup-rank"></select></label>
+                <label>② 대전 · 전체 화면 장면<select id="setup-game"></select></label>
+              </div>
+              <label>SF6 화면을 읽을 소스<select id="setup-source"></select></label>
+              <p>두 장면에 같은 게임 캡처 또는 윈도우 캡처를 추가하세요. 게임 상단의 타이머가 보여야 합니다.</p>
+            </div>
+          </div>
+          <div class="setup-group">
+            <label class="setup-toggle"><input id="setup-youtube" type="checkbox">YouTube 동시 송출</label>
+            <p>OBS에서 기본 방송을 시작하면 Aitum Multistream의 YouTube 가로 송출도 시작합니다.</p>
+            <div id="setup-outputs" hidden>
+              <label class="setup-toggle"><input id="setup-vertical" type="checkbox">세로 송출도 함께 시작</label>
+              <p id="setup-plugins"></p>
+              <details><summary>Aitum 출력 설정 방법</summary>
+                <p>기본 방송은 사용자 지정 RTMP로 설정하세요. Aitum Multistream에 YouTube라는 가로 출력을 추가하고 고급 설정은 끕니다.</p>
+                <p>세로는 Aitum Vertical에서 1080×1920 캔버스 하나와 YouTube Vertical 출력 하나를 사용하세요. 가로와 다른 키를 넣고 기본 방송 자동 연동은 끕니다.</p>
+                <p>두 출력 모두 서버를 rtmps://a.rtmps.youtube.com:443/live2 로 설정하세요. 스트림 키는 플러그인에만 입력합니다.</p>
+              </details>
+            </div>
+          </div>
+        </fieldset>
+      </div>
+      <footer>
+        <p role="status" id="setup-message" aria-live="polite"></p>
+        <div class="setup-line">
+          <button type="button" class="setup-outline" id="setup-disable" hidden>연동 해제</button>
+          <button type="button" id="setup-save" disabled>설정 저장</button>
+        </div>
+      </footer>
+    </dialog>
   </body>
 </html>

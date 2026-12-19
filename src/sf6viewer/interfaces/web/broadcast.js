@@ -31,7 +31,7 @@
   }
 
   function controls() {
-    const ready = current?.state === "ok" && !current.studio && current.scene !== "other";
+    const ready = current?.state === "ok" && current.switch !== false && !current.studio && current.scene !== "other";
     for (const key of ["rank", "game"]) {
       const selected = current?.scene === key;
       el(key).disabled = !ready || selected || busy;
@@ -41,14 +41,16 @@
 
   function render(data) {
     current = data;
+    panel.hidden = data.state === "disabled";
+    if (panel.hidden) return;
     const ready = data.state === "ok";
     el("toggle").disabled = !ready;
     if (!ready) {
       previous = null;
       panel.dataset.tone = lastLive ? "warn" : "idle";
       el("summary").textContent = ({
-        profile: "SF6 송출 프로필을 선택하세요",
-        collection: "SF6 장면 모음을 선택하세요"
+        profile: "연동한 OBS 프로필을 선택하세요",
+        collection: "연동한 장면 모음을 선택하세요"
       })[data.state] || "연결 대기 · OBS와 WebSocket 설정을 확인하세요";
       el("meta").textContent = "";
       warn(lastLive ? "송출 상태를 확인할 수 없습니다. OBS를 확인하세요." : "");
@@ -62,15 +64,20 @@
     const problems = [];
     if (lastLive && !live) problems.push("모든 송출이 종료됐습니다");
     if (live && data.fps < 56) problems.push("FPS 저하");
-    if (data.studio) problems.push("스튜디오 모드에서 전환 중지");
-    else if (data.scene === "other") problems.push("자동 전환 대상 외 장면");
-    else if (data.auto.viewer === "blocked") problems.push("기존 도우미 또는 방송 설정 확인 필요");
-    else if (live && data.auto.viewer === "capture") problems.push("게임 캡처 확인 필요 · 기본 수집 주기 사용");
-    else if (live && !data.auto.running) problems.push("자동 전환 대기 중");
+    if (data.switch !== false) {
+      if (data.studio) problems.push("스튜디오 모드에서 전환 중지");
+      else if (data.scene === "other") problems.push("자동 전환 대상 외 장면");
+      else if (data.auto.viewer === "blocked") problems.push("기존 도우미 또는 방송 설정 확인 필요");
+      else if (live && data.auto.viewer === "capture") problems.push("게임 캡처 확인 필요 · 기본 수집 주기 사용");
+      else if (live && !data.auto.running) problems.push("자동 전환 대기 중");
+    }
 
     for (const [key, label] of Object.entries(labels)) {
       const row = data.outputs[key];
       const card = el(key);
+      card.hidden = !row;
+      if (!row) continue;
+      if (key === "cz" && data.custom) card.querySelector("strong").textContent = "기본 방송";
       const old = previous?.[key];
       stalled[key] = row.active && row.rate === 0 ? (stalled[key] || 0) + 1 : 0;
       const status = !row.active ? (live && seconds >= 25 ? "연결 안 됨" : "대기")
@@ -86,7 +93,7 @@
     previous = data.outputs;
     lastLive = live;
     panel.dataset.tone = problems.length ? "warn" : live ? "live" : "idle";
-    el("summary").textContent = live ? active.length + "/3 송출 · " + scenes[data.scene] : "송출 대기";
+    el("summary").textContent = live ? active.length + "/" + Object.keys(data.outputs).length + " 송출" + (data.switch === false ? "" : " · " + scenes[data.scene]) : "송출 대기";
     el("meta").textContent = (live ? clock(seconds) + "  ·  " : "") + data.fps + " fps";
     el("scene").textContent = "현재 장면  " + scenes[data.scene];
     const reason = reasons[data.auto.reason];
@@ -103,9 +110,14 @@
       : data.auto.legacy ? "기존 도우미가 이번 동시 송출을 마치면 뷰어가 이어받습니다."
       : idleViewer ? "방송 시작을 기다리는 동안 게임 화면을 분석하지 않습니다."
       : data.auto.paired ? "뷰어가 동시 송출을 관리 중입니다. OBS에서 방송을 중단한 뒤 뷰어를 닫으세요."
-      : data.studio || data.scene === "other" ? "SF6의 ①·② 장면과 일반 모드에서 전환할 수 있습니다."
+      : data.studio || data.scene === "other" ? "지정한 두 장면과 일반 모드에서 전환할 수 있습니다."
       : data.auto.running ? "버튼을 누르면 즉시 방송에 반영됩니다. 다음 모드 변경 시 자동 전환됩니다."
       : "버튼을 누르면 즉시 방송에 반영됩니다. 자동 전환 프로그램을 확인하세요.";
+    el("rank").hidden = el("game").hidden = el("scene").hidden = data.switch === false;
+    if (data.switch === false) {
+      el("auto").textContent = "장면 자동 전환 꺼짐";
+      el("hint").textContent = "OBS에서 방송을 중단한 뒤 뷰어를 닫으세요.";
+    }
     warn(problems.join(" · "));
     expand();
   }

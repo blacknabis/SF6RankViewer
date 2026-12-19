@@ -25,8 +25,9 @@ def read_json(path: Path) -> Data:
 
 def in_scope(link: _Link, scope: Data) -> bool:
     return bool(
-        scope["collection"] == "SF6"
-        and link.request("GetSceneCollectionList")["currentSceneCollectionName"] == "SF6"
+        (scope.get("version") == 1 or scope["collection"] == "SF6")
+        and link.request("GetSceneCollectionList")["currentSceneCollectionName"]
+        == scope["collection"]
         and link.request("GetProfileList")["currentProfileName"] == scope["profile"]
     )
 
@@ -48,14 +49,24 @@ def vendor(link: _Link, action: str) -> Data:
     return result
 
 
+def server_digest(link: _Link) -> str:
+    service = link.request("GetStreamServiceSettings")
+    endpoint = urlsplit(service["streamServiceSettings"]["server"])
+    if service["streamServiceType"] != "rtmp_custom" or not endpoint.hostname:
+        return ""
+    if endpoint.scheme not in ("rtmp", "rtmps"):
+        return ""
+    return hashlib.sha256(endpoint.hostname.encode()).hexdigest()
+
+
 def approved(link: _Link, root: Path, plugins: Path, scope: Data, vertical: bool) -> bool:
+    if scope.get("version") == 1 and (
+        scope.get("youtube") is not True or (vertical and scope.get("vertical") is not True)
+    ):
+        return False
     if (root / "disabled").exists() or not in_scope(link, scope):
         return False
-    service = link.request("GetStreamServiceSettings")
-    host = urlsplit(service["streamServiceSettings"]["server"]).hostname or ""
-    if service["streamServiceType"] != "rtmp_custom" or (
-        hashlib.sha256(host.encode()).hexdigest() != scope["host_sha256"]
-    ):
+    if not scope.get("host_sha256") or server_digest(link) != scope["host_sha256"]:
         return False
     outputs = vendor(link, "get_outputs")["outputs"]
     if [o["vertical"] for o in outputs if o["name"] == YT] != [False]:

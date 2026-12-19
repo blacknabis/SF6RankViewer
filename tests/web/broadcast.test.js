@@ -95,3 +95,37 @@ test("viewer waits quietly with OBS idle and warns before closing a paired sessi
   assert.match(node("cast-hint").textContent,/방송을 중단한 뒤/);
   assert.match(node("cast-auto").textContent,/뷰어 자동 전환 중/);
 });
+
+test("custom scene-only setup omits warnings for unconfigured YouTube outputs", async () => {
+  const {node, state, tick} = harness();
+  await flush();
+  state.custom = true;
+  state.switch = true;
+  delete state.outputs.yt;
+  delete state.outputs.vertical;
+  await tick();
+  assert.match(node("cast-summary").textContent, /1\/1/);
+  assert.equal(node("cast-yt").hidden, true);
+  assert.equal(node("cast-vertical").hidden, true);
+  assert.equal(node("cast-alert").hidden, true);
+  assert.equal(node("cast-game").disabled, false);
+});
+
+test("simulcast-only mode and disabled installs never offer scene changes", async () => {
+  const {node, state, tick, calls} = harness();
+  await flush();
+  state.switch = false;
+  state.scene = "other";
+  state.auto.running = false;
+  await tick();
+  for (const key of ["cast-game", "cast-rank"]) {
+    assert.equal(node(key).hidden, true);
+    assert.equal(node(key).disabled, true);
+    node(key).click();
+  }
+  assert.equal(node("cast-alert").hidden, true);
+  state.state = "disabled";
+  await tick();
+  assert.equal(node("broadcast").hidden, true);
+  assert.deepEqual(calls, []);
+});

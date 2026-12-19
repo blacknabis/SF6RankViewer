@@ -63,14 +63,14 @@ def claim_outputs(root: Path, stack: ExitStack) -> bool:
         return True
 
 
-def sample(link: _Link) -> tuple[str, bool, int | None]:
+def sample(link: _Link, source: str | None = None) -> tuple[str, bool, int | None]:
     from PIL import Image
 
     from . import match_hud as hud
 
     raw = link.request(
         "GetSourceScreenshot",
-        sourceName=hud.GAME,
+        sourceName=source or hud.GAME,
         imageFormat="jpg",
         imageWidth=860,
         imageCompressionQuality=92,
@@ -83,7 +83,10 @@ def sample(link: _Link) -> tuple[str, bool, int | None]:
 
 
 class Automation:
-    def __init__(self, notify: Callable[[BroadcastCue], None]) -> None:
+    def __init__(
+        self, notify: Callable[[BroadcastCue], None],
+        *, config: Data | None = None, runtime: Path | None = None,
+    ) -> None:
         self.notify = notify
         self.stop_event = Event()
         self.thread = Thread(target=self.run, name="sf6viewer-obs", daemon=True)
@@ -91,8 +94,9 @@ class Automation:
         self.last: Data = {}
         self.tracking = False
         self.follow: Pairing | None = None
-        self.root = _helper()
-        self.scope: Data = {}
+        self.root = runtime or _helper()
+        self.scope: Data = config or {}
+        self.managed = config is not None
         self.last_bout: Data = {}
         self.locks: ExitStack | None = None
         self.last_report = ""
@@ -142,7 +146,7 @@ class Automation:
         self.notify(BroadcastCue("live" if on else "offline", now))
 
     def inspect_scene(self, link: _Link, active: bool, now: float) -> None:
-        if not active or self.stop_event.is_set():
+        if not active or self.stop_event.is_set() or self.scope.get("switch") is False:
             self.track(False, "idle", now)
             return
         if (
@@ -153,12 +157,19 @@ class Automation:
             self.track(False, "paused", now)
             return
         scene = link.request("GetCurrentProgramScene")["currentProgramSceneName"]
-        if scene not in SCENES.values():
+        scenes = self.scope.get("scenes", SCENES)
+        if scene not in scenes.values():
             self.track(False, "paused", now)
             return
-        seen, marked, score = sample(link)
+        if self.managed:
+            seen, marked, score = sample(link, self.scope["source"])
+        else:
+            seen, marked, score = sample(link)
         self.track(True, "live", now)
-        target = self.switch.choose(seen, now, scene)
+        # Keep the detector's two logical modes independent of local OBS names.
+        current = SCENES["rank"] if scene == scenes["rank"] else SCENES["game"]
+        mode = self.switch.choose(seen, now, current)
+        target = None if mode is None else scenes["rank" if mode == SCENES["rank"] else "game"]
         cue = self.bout.update(self.switch.mode, seen, marked, now, score)
         if cue:
             self.last_bout = {"bout": cue, "bout_at": time.strftime("%H:%M:%S")}
@@ -219,10 +230,11 @@ class Automation:
     def run(self) -> None:
         try:
             with ExitStack() as stack:
-                lock_legacy(self.root, stack, ("scenes.lock",))
-                if not claim_outputs(self.root, stack):
-                    self.locks = stack
-                self.scope = read_json(self.root / "scope.json")
+                if not self.managed:
+                    lock_legacy(self.root, stack, ("scenes.lock",))
+                    if not claim_outputs(self.root, stack):
+                        self.locks = stack
+                    self.scope = read_json(self.root / "scope.json")
                 plugins = Path(os.environ["APPDATA"]) / "obs-studio/plugin_config"
                 self.follow = Pairing(self.root, plugins, self.scope)
                 while not self.stop_event.is_set():

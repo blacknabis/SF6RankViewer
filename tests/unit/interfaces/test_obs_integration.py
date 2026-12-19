@@ -9,7 +9,7 @@ from typing import Any, cast
 import numpy as np
 import pytest
 
-from sf6viewer.interfaces.runtime import automation, broadcast, match_hud, simulcast
+from sf6viewer.interfaces.runtime import automation, broadcast, match_hud, obs_setup, simulcast
 from sf6viewer.interfaces.runtime.collection_clock import BroadcastCue, CollectionClock
 
 type Row = dict[str, Any]
@@ -583,3 +583,169 @@ def test_legacy_stream_events_are_ignored(
     assert not pair.owned and not obs.events
     assert worker.status()["running"] and worker.status()["legacy"]
     assert (pair.root / "viewer-status.json").is_file()
+
+
+class SetupOBS(Fake):
+    def __init__(self) -> None:
+        super().__init__()
+        self.collection = "My scenes"
+        self.main = False
+        self.scene = "Lobby"
+        self.requests: list[str] = []
+
+    def request(self, kind: str, **p: Any) -> Row:
+        self.requests.append(kind)
+        if kind == "GetSceneList":
+            return {"scenes": [{"sceneName": name} for name in ("Lobby", "Arena", "Break")]}
+        if kind == "GetInputList":
+            return {"inputs": [
+                {"inputName": "Fighter", "inputKind": "game_capture"},
+                {"inputName": "Mic", "inputKind": "wasapi_input_capture"},
+            ]}
+        if kind == "GetStats":
+            return {"activeFps": 60}
+        return super().request(kind, **p)
+
+    def close(self) -> None:
+        pass
+
+    def options(self, **changes: Any) -> Row:
+        return {
+            "profile": self.profile, "collection": self.collection,
+            "switch": True, "youtube": False, "vertical": False,
+            "rank": "Lobby", "game": "Arena", "source": "Fighter", **changes,
+        }
+
+
+@pytest.fixture
+def setup_obs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SetupOBS:
+    obs = SetupOBS()
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setattr(broadcast, "_Link", lambda: obs)
+    return obs
+
+
+def test_first_install_and_new_scene_names(
+    tmp_path: Path, setup_obs: SetupOBS, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    obs = setup_obs
+    editor = obs_setup.ObsSetup(tmp_path)
+    assert not editor.status()["configured"] and not obs.requests and not editor.path.exists()
+    assert editor.save(obs.options())["code"] == "scan"
+    assert editor.inspect()["sources"] == ["Fighter"]
+    assert not editor.path.exists()
+    assert editor.save(obs.options(extra="never-save")) == {"ok": True, "pending": True}
+    assert "never-save" not in editor.path.read_text()
+    assert not obs.calls and "GetStreamServiceSettings" not in obs.requests
+    assert editor.active is None
+    restart = obs_setup.ObsSetup(tmp_path)
+    config = restart.active
+    assert config and not restart.status()["pending"]
+    panel = broadcast.Broadcast(config)
+    assert set(panel.poll()["outputs"]) == {"cz"}
+    assert panel.poll("game", "rank")["scene"] == "game"
+    assert panel.poll("rank", "game")["scene"] == "rank"
+    obs.calls.clear()
+    worker = automation.Automation(lambda _: None, config=config, runtime=tmp_path)
+    seen = iter(["match", "match", "training", "training"])
+
+    def classify(link: broadcast._Link, source: str) -> tuple[str, bool, None]:
+        assert source == "Fighter"
+        return next(seen), False, None
+
+    monkeypatch.setattr(automation, "sample", classify)
+    worker.inspect_scene(obs.link, False, 0)
+    obs.main = True
+    for t in range(1, 5):
+        worker.inspect_scene(obs.link, True, t)
+    assert obs.calls == ["Arena", "Lobby"]
+    obs.collection = "Other"
+    worker.inspect_scene(obs.link, True, 5)
+    assert not worker.tracking
+    assert panel.poll("game", "rank")["state"] == "collection"
+    assert not simulcast.approved(obs.link, tmp_path, tmp_path, config, False)
+    obs.main = False
+    assert restart.save({"disable": True})["pending"]
+    assert not obs_setup.ObsSetup(tmp_path).active
+
+
+def test_setup_rechecks_context_and_never_sends_commands(
+    tmp_path: Path, setup_obs: SetupOBS
+) -> None:
+    obs = setup_obs
+    editor = obs_setup.ObsSetup(tmp_path)
+    assert editor.inspect()["ok"]
+    for options in (
+        obs.options(rank="Arena"), obs.options(source="Mic"), obs.options(game="missing"),
+        obs.options(vertical=True), obs.options(switch=1), obs.options(switch=False),
+        obs.options(youtube=True),
+    ):
+        assert not editor.save(options)["ok"]
+    obs.main = True
+    assert editor.save(obs.options())["code"] == "live"
+    obs.main = False
+    obs.studio = True
+    assert editor.save(obs.options())["code"] == "studio"
+    obs.studio = False
+    obs.profile = "Other"
+    assert editor.save(obs.options())["code"] == "changed"
+    assert not obs.calls and not editor.path.exists()
+
+
+@pytest.mark.parametrize("vertical", [True, False])
+def test_setup_opt_in_and_fresh_start_only(
+    pair: simulcast.Pairing, tmp_path: Path, setup_obs: SetupOBS, vertical: bool,
+) -> None:
+    obs = setup_obs
+    plugins = tmp_path / "obs-studio/plugin_config"
+    plugins.mkdir(parents=True)
+    for name in ("aitum-multistream", "vertical-canvas"):
+        (tmp_path / name).rename(plugins / name)
+    editor = obs_setup.ObsSetup(tmp_path)
+    result = editor.inspect(True)
+    assert result["vertical"] and result["youtube"] and "host_sha256" not in result
+    options = obs.options(switch=False, youtube=True, vertical=vertical)
+    original = obs.server
+    obs.server = "rtmp://different.invalid"
+    assert editor.save(options)["code"] == "outputs"
+    obs.server = original
+    assert editor.save(options)["ok"] and not obs.calls
+    assert not any(s in editor.path.read_text() for s in ("dummy-", original, "stream_key"))
+    cfg = obs_setup.ObsSetup(tmp_path).active
+    assert cfg and not cfg["switch"] and not cfg["scenes"]
+    follow = simulcast.Pairing(tmp_path, plugins, cfg)
+    follow.attach(obs.link)
+    obs.main = True
+    follow.tick(obs.link, True, 1)
+    assert not obs.calls
+    follow.event(obs.link, event(), 2)
+    follow.tick(obs.link, True, 3)
+    assert obs.calls == ["start_output"] + (["start_streaming"] if vertical else [])
+
+
+def test_legacy_is_protected_even_if_detected_after_open(
+    tmp_path: Path, setup_obs: SetupOBS
+) -> None:
+    first = obs_setup.ObsSetup(tmp_path)
+    old = broadcast._helper()
+    old.mkdir(parents=True)
+    (old / "viewer.enabled").touch()
+    scope = old / "scope.json"
+    raw = b'{"profile":"x","collection":"SF6","host_sha256":"private"}'
+    scope.write_bytes(raw)
+    for editor in (first, obs_setup.ObsSetup(tmp_path)):
+        assert editor.inspect()["ok"]
+        assert editor.save(setup_obs.options())["code"] == "protected"
+        assert editor.save({"disable":True})["code"] == "protected"
+    assert editor.status()["legacy"] and "private" not in json.dumps(editor.status())
+    assert scope.read_bytes() == raw and not first.path.exists() and not setup_obs.calls
+
+
+def test_damaged_preferences_fail_closed(tmp_path: Path, setup_obs: SetupOBS) -> None:
+    path = tmp_path / "obs.json"
+    path.write_text("{")
+    editor = obs_setup.ObsSetup(tmp_path)
+    assert editor.active is None and editor.status()["invalid"]
+    assert editor.save(setup_obs.options())["code"] == "protected"
+    assert path.read_text() == "{"
