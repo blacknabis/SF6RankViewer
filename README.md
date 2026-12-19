@@ -1,10 +1,10 @@
-# SF6Viewer V2.4.2
+# SF6Viewer V2.5.0
 
 Street Fighter 6의 Buckler 프로필과 최근 대전 기록을 로컬에 수집하고, 방송 중 OBS에 실시간 전적을 표시하는 Windows 데스크톱 앱입니다.
 
 V2는 안정성과 데이터 정확성을 우선하여 새 구조로 마이그레이션했습니다. 원본 응답을 먼저 보존한 뒤 검증된 데이터만 화면에 반영하며, 로그인 정보와 전적 데이터는 사용자 PC에만 저장합니다.
 
-현재 버전은 SF6Viewer v2.4.2입니다.
+현재 버전은 SF6Viewer v2.5.0입니다. **OBS 없이도 로그인과 전적 수집, MR 확인이 가능합니다.** 장면 전환과 동시 송출은 별도로 구성한 방송 환경에서만 작동합니다.
 
 ## 주요 기능
 
@@ -49,7 +49,7 @@ Windows에서 [최신 정식 릴리스의 `SF6Viewer.exe`](https://github.com/bl
 
 실시간 뷰어의 MR 증감 기준은 `앱 세션` 또는 `표시 구간`으로, 차트는 최근 `20`/`50`/`100`전으로 바꿀 수 있습니다. 이 선택은 앱 설정에 저장되어 다음 실행에도 유지됩니다.
 
-최근 대전 피드의 경기별 MR 증감은 같은 캐릭터로 이어진 두 경기의 시작 MR 차이로 계산하며, 수집 기록에서 연속된 경기임을 확인한 경우에만 `추정`으로 표시합니다. 다음 경기의 MR 기록을 기다리는 동안에는 `MR 확인 중`, MR이 없거나 기록이 불완전·상충하여 계산할 수 없으면 `MR 확인 불가`로 표시합니다.
+최근 대전 피드에서 마지막 경기의 MR 증감은 경기 시작 MR과 경기 후 새로 수집한 프로필 MR을 비교합니다. 같은 계정과 캐릭터이고 증감 방향이 승패와 일치할 때만 반영합니다. 프로필 반영이 늦으면 `MR 확인 중`으로 남을 수 있습니다. 이전 경기의 증감은 같은 캐릭터의 연속된 두 경기가 확인될 때 시작 MR 차이를 `추정`으로 표시합니다. 기록이 불완전하거나 상충하면 `MR 확인 불가`로 표시합니다.
 
 ## OBS 브라우저 소스
 
@@ -123,10 +123,19 @@ Python 정적 검사와 테스트, 화면 로직 테스트는 다음 명령으�
 uv run ruff check src tests
 uv run mypy src
 uv run pytest tests/unit -q
-node --test tests/web/viewer-metrics.test.js tests/web/dashboard-viewer.test.js tests/web/dashboard-controller.test.js tests/web/obs.test.js
+node --test tests/web/viewer-metrics.test.js tests/web/dashboard-viewer.test.js tests/web/dashboard-controller.test.js tests/web/obs.test.js tests/web/broadcast.test.js
 ```
 
 ## 업데이트 내역
+
+### V2.5.0 (2026-12-20)
+
+[업데이트 노트](docs/release_notes_v2.5.0.md) · [GitHub 릴리스 및 다운로드](https://github.com/blacknabis/SF6RankViewer/releases/tag/v2.5.0)
+
+- 새 대전 기록을 저장하면 실시간 뷰어와 OBS 전적 화면을 바로 갱신합니다.
+- 마지막 경기 후 같은 캐릭터의 프로필을 다시 확인합니다. MR 증감 방향이 승패와 일치하면 다음 경기까지 기다리지 않고 표시합니다.
+- 방송 연동을 설정한 PC에서는 대전과 대기 화면을 자동으로 전환하고, 대전 종료와 재대결에 맞춰 추가로 전적을 확인합니다.
+- 별도로 설정한 OBS 환경에서 YouTube 동시 송출을 연동할 수 있습니다. 기본 설치에서는 방송 자동화가 꺼져 있습니다.
 
 ### V2.4.2 (2026-09-06)
 
