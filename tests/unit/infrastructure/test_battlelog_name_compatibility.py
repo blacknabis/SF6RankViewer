@@ -202,6 +202,10 @@ def _legacy_record(session: Session, uow: UnitOfWork, *, profile_evidence: bool 
         session.commit()
     result = _persist(session, uow, "legacy", _payload(), legacy=True)
     assert result.normalized_count == 1
+    inserted = uow.matches.get_by_identity(1, "src:L3EHPMYNE")
+    assert inserted is not None
+    assert result.latest_insert_ms == inserted.occurred_at_ms
+    assert result.latest_insert_id == inserted.id
 
 
 def test_legacy_profile_hash_is_duplicate_with_exact_original_raw_evidence(

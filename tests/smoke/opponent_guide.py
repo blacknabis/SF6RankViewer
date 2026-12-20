@@ -8,6 +8,7 @@ from playwright.sync_api import Route, sync_playwright
 web = Path("src/sf6viewer/interfaces/web").resolve()
 enabled = False
 unverified = False
+required_match = None
 payload = {
     "status": "ok",
     "schema_version": "2",
@@ -31,7 +32,9 @@ def serve(route: Route) -> None:
     elif url.endswith("/api/v1/obs"):
         route.fulfill(json=payload)
     elif url.endswith("/api/v1/guide-overlay"):
-        route.fulfill(json={"enabled": enabled, "unverified": unverified})
+        route.fulfill(json={
+            "enabled": enabled, "unverified": unverified, "matchId": required_match,
+        })
     else:
         route.fulfill(status=404, body="{}")
 
@@ -122,6 +125,51 @@ with sync_playwright() as pw:
     result = page.inner_text(".mu-punish")
     assert "여유 8F" in result and "최대 기본 대미지" in result
     assert "2HP" in result and "긴 리치" in result and "2HK" in result
+    page.select_option("#match-mine", "사가트")
+    page.evaluate("p=>window.SF6Guide.update(p)", payload)
+    assert page.input_value("#match-mine") == "사가트"
+    page.click("[data-guide=moves]")
+    page.select_option("#match-group", "기본기")
+    page.fill("#guide-search", "2HK")
+    page.click(".mu-detail summary")
+    assert "900 (전타 기준)" in page.inner_text(".mu-detail")
+    assert "앉아 가드하면 2타 헛침" in page.inner_text(".mu-detail")
+    page.evaluate("""window.SF6Guide.update({latest_match:{
+      id:"next",opponent_character:"야스민",my_character:"야스민"
+    }})""")
+    assert not page.input_value("#guide-character") and not page.input_value("#match-mine")
+    page.click("[data-guide=tactics]")
+    assert "자동 · 야스민" in page.inner_text("#match-mine option:checked")
+    assert "2LP" in page.inner_text(".mu-punish")
+    page.evaluate("p=>window.SF6Guide.update(p)", payload)
+    page.select_option("#guide-character", "류")
+    for tab, selector in (("moves", ".mu-head code"), ("frames", "tbody b")):
+        page.click(f"[data-guide={tab}]")
+        if tab == "moves":
+            page.select_option("#match-group", "기본기")
+        for query, expected in (
+            ("발동 4F", {"5LP", "2LP", "LP"} if tab == "moves" else {"5LP", "2LP"}),
+            ("히트 +5", {"2MP"}), ("가드 −4", {"5LK", "5MK"}),
+            ("확반 6f", {"2MK", "2HP", "2HK"}), ("히트 +40", set()),
+        ):
+            page.fill("#guide-search", query)
+            found = set(page.locator("#guide-content " + selector).all_text_contents())
+            assert found == expected, (tab, query, found)
+    page.click("[data-guide=moves]")
+    page.select_option("#guide-character", "고우키")
+    page.select_option("#match-group", "기본기")
+    page.select_option("#match-filter", "punish")
+    page.fill("#guide-search", "가드 +3")
+    assert page.locator(".mu-detail").count() == 0
+    page.fill("#guide-search", "가드 -13")
+    assert "5HK" in page.inner_text("#guide-content")
+    page.select_option("#guide-character", "에드먼드 혼다")
+    page.select_option("#match-group", "기본기")
+    page.fill("#guide-search", "2HK")
+    page.click(".mu-detail summary")
+    assert "다단기" not in page.inner_text(".mu-detail")
+    page.click("[data-guide=tactics]")
+    page.select_option("#guide-character", "야스민")
     page.select_option("#match-mine", "야스민")
     assert "2LP" in page.inner_text(".mu-punish")
     page.select_option("#guide-character", "류")
@@ -245,6 +293,10 @@ with sync_playwright() as pw:
     assert "실측" in card.inner_text() and "38F" in card.inner_text()
     page.evaluate("tick();tick()")
     assert "12.17" in card.inner_text()
+    required_match = "rematch"
+    page.evaluate("p=>window.SF6Guide.update(p)", payload)
+    page.evaluate("tick();tick();tick()")
+    assert card.is_hidden() and not page.evaluate("hasTimer()")
     payload["latest_match"]["id"] = "rematch"
     page.evaluate("p=>window.SF6Guide.update(p)", payload)
     assert card.is_hidden()

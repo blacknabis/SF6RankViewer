@@ -114,6 +114,7 @@ class CollectionPersistResult:
     duplicate_count: int
     quarantine_count: int
     latest_insert_ms: int | None = None
+    latest_insert_id: str | None = None
 
 
 class RawFirstCollectionService:
@@ -157,6 +158,7 @@ class RawFirstCollectionService:
 
         normalized_count = 0
         latest_insert_ms: int | None = None
+        latest_insert_id: str | None = None
         duplicate_count = 0
         quarantine_count = 0
 
@@ -236,7 +238,11 @@ class RawFirstCollectionService:
                 duplicate_count += 1
             elif outcome is InsertOutcome.NEW:
                 normalized_count += 1
-                latest_insert_ms = max(latest_insert_ms or 0, match.occurred_at_ms)
+                # Use the same newest-first tie break as the OBS projection.
+                if latest_insert_ms is None or (match.occurred_at_ms, match.id) > (
+                    latest_insert_ms, latest_insert_id or ""
+                ):
+                    latest_insert_ms, latest_insert_id = match.occurred_at_ms, match.id
             else:
                 raise RuntimeError("unknown match insert outcome")
 
@@ -260,6 +266,7 @@ class RawFirstCollectionService:
             duplicate_count=duplicate_count,
             quarantine_count=quarantine_count,
             latest_insert_ms=latest_insert_ms,
+            latest_insert_id=latest_insert_id,
         )
         ensure_completed_counts(
             result.raw_count,

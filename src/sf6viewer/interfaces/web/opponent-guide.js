@@ -23,6 +23,23 @@
       .replace(/[↙↓↘←→↖↑↗]/g, arrow => directions[arrow])
       .replace(/(\d)\+(?=[lmh]?[pk])/g, "$1");
   }
+  // Named queries use only the requested column. Parentheses are alternate FAT values.
+  // Exclude knockdown durations, variable ranges and other non-numeric annotations.
+  function frameQuery(text) {
+    const parts = /^(발동|히트|가드|확반)([+-]?\d+)f?$/.exec(text);
+    if (!parts) return null;
+    const [,field,raw] = parts;
+    const n = Number(raw);
+    const exact = value => {
+      const pair = /^([+-]?\d+)(?:\(([+-]?\d+)\))?$/.exec(String(value));
+      if (!pair) return false;
+      return [pair[1],pair[2]].some(v =>
+        field === "확반" ? n > 0 && Number(v) <= -n : Number(v) === n);
+    };
+    if (field === "발동") return start => n > 0 && Number(/^(\d+)(?:$|[(\*])/.exec(String(start))?.[1]) === n;
+    if (field === "히트") return (_start, hit) => exact(hit);
+    return (_start, _hit, block) => exact(block);
+  }
   function matches(row, text, frameRow) {
     const query = normalize(text);
     if (!query) return true;
@@ -135,7 +152,7 @@
       try {
         const flags = await read("/api/v1/guide-overlay");
         if (request !== revision) return;
-        if (flags.enabled !== true) return reset();
+        if (flags.enabled !== true || (flags.matchId && flags.matchId !== payload.latest_match?.id)) return reset();
         const allow = flags.unverified === true;
         if (key === active && allow === includeUnverified) return;
         reset();
@@ -168,7 +185,7 @@
   const unverified = el("unverified");
   const tabs = [...el("nav").querySelectorAll("button")];
   let previous = "", mine = "", matchId, tab = "summary", prefs = {viewer:false, overlay:false, unverified:false};
-  const matchups = window.SF6Matchups({node, read, signed, matches, render});
+  const matchups = window.SF6Matchups({node, read, signed, matches, frameQuery, render});
   function frameTable(rows) {
     const table = document.createElement("table");
     const head = table.createTHead().insertRow();
@@ -195,6 +212,7 @@
     el("title").textContent = name || "캐릭터를 선택해 주세요";
     for (const btn of tabs) btn.setAttribute("aria-pressed", String(btn.dataset.guide === tab));
     search.hidden = !["frames","patch","moves"].includes(tab);
+    el("search-help").hidden = !["frames","moves"].includes(tab);
     matchups.controls(tab, Object.keys(book.characters), resolve(mine), Boolean(char));
     const query = plain(search.value);
     const match = row => matches(row, query, tab === "frames");
@@ -211,7 +229,8 @@
       content.append(node("p","12.17  ·  " + char.summary));
       frameTable(highlights(char));
     } else if (tab === "frames") {
-      const rows = char.frames.filter(match);
+      const predicate = frameQuery(query);
+      const rows = char.frames.filter(row => predicate ? predicate(row[2],row[4],row[5]) : match(row));
       if (rows.length) {
         frameTable(rows);
         content.append(node("p","단위 F · 공격자 기준. 지속은 판정이 있는 길이이며 괄호는 다단 기술의 간격 등을 나타냅니다. KD는 다운, HKD는 강제 다운입니다."));
@@ -258,11 +277,14 @@
     const raw = last(payload);
     const player = payload.latest_match?.my_character || payload.viewer_profile?.character || "";
     if (matchId === id && previous === raw && mine === player) return;
+    if (id !== matchId) {
+      document.getElementById("match-mine").value = "";
+      select.value = "";
+      search.value = "";
+    }
     mine = player;
     matchId = id;
     previous = raw;
-    select.value = "";
-    search.value = "";
     render();
   }};
   select.onchange = () => { search.value = ""; render(); };

@@ -780,6 +780,10 @@ class NativeLoginBridge:
                     )
                     uow.commit()
             self._latest_insert_ms = result.latest_insert_ms
+            if result.latest_insert_ms is not None and result.latest_insert_id:
+                self._viewer_updates.match_committed(
+                    result.latest_insert_ms, result.latest_insert_id
+                )
             return {
                 "ok": True,
                 "normalized": result.normalized_count,
@@ -1476,7 +1480,7 @@ def run_desktop() -> int:
 
             def on_broadcast_cue(event: BroadcastCue) -> None:
                 schedule_cue(event)
-                updates.observe_bout(event.kind)
+                updates.observe_bout(event.kind, _now_ms())
 
             worker = automation.Automation(
                 on_broadcast_cue, config=setup.active,

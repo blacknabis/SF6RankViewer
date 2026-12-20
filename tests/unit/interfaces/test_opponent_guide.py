@@ -83,20 +83,38 @@ def test_match_cues_hide_cards_without_changing_preferences() -> None:
     updates.attach(app)
     url = "/api/v1/guide-overlay"
     with TestClient(app) as client:
-        updates.observe_bout("begin")
+        updates.observe_bout("begin", 10000)
         assert updates.revision == 1
         updates.guide_overlay = (True, True)
         assert client.get(url).json() == {"enabled": False, "unverified": False}
-        for cue, visible in (
-            ("result", True), ("rematch", False), ("finish", True),
-            ("begin", False), ("offline", True),
-        ):
+        for cue, when in (("result", 20000), ("rematch", 24000), ("finish", 31000)):
             before = updates.revision
-            updates.observe_bout(cue)
-            updates.observe_bout(cue)
+            updates.observe_bout(cue, when)
+            updates.observe_bout(cue, when)
             assert updates.revision == before + 1
             assert updates.guide_overlay == (True, True)
-            assert client.get(url).json() == {"enabled": visible, "unverified": visible}
+            assert not client.get(url).json()["enabled"]
+            if cue == "result":
+                updates.match_committed(8000, "stale")
+                assert not client.get(url).json()["enabled"]
+                updates.match_committed(19000, "first")
+                assert client.get(url).json()["matchId"] == "first"
+            if cue == "rematch":
+                updates.match_committed(21000, "late-first")
+        updates.match_committed(30000, "second")
+        updates.match_committed(29000, "backfill")
+        assert client.get(url).json() == {"enabled": True, "unverified": True, "matchId": "second"}
+        updates.observe_bout("begin", 40000)
+        updates.match_committed(41000, "early")
+        assert not client.get(url).json()["enabled"]
+        updates.observe_bout("result", 42000)
+        assert client.get(url).json()["matchId"] == "early"
+        updates.observe_bout("offline", 43000)
+        assert client.get(url).json() == {"enabled": True, "unverified": True}
+        updates.observe_bout("result", 50000)
+        assert not client.get(url).json()["enabled"]
+        updates.match_committed(50000, "result-only")
+        assert client.get(url).json()["matchId"] == "result-only"
 
 
 def test_broadcast_quick_guide_matches_viewer_frames() -> None:

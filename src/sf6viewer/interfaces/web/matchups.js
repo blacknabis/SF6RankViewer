@@ -1,6 +1,6 @@
 // Local dashboard only. No calls to OBS or remote sites.
 "use strict";
-window.SF6Matchups = ({node, read, signed, matches, render}) => {
+window.SF6Matchups = ({node, read, signed, matches, frameQuery, render}) => {
   const el = id => document.getElementById("match-" + id);
   const mine = el("mine"), group = el("group"), filter = el("filter");
   const limit = 12;
@@ -51,6 +51,7 @@ window.SF6Matchups = ({node, read, signed, matches, render}) => {
       if (!expected.every(name => data[name]) || !Object.values(data).every(c =>
           c.focus.length === 3 && c.focus.every(i => c.moves[i]?.length === 12) &&
           c.brief.length === 3 && c.variants && c.normals.length === 12 &&
+          Array.isArray(c.multiHit) && c.normalHints &&
           c.normals.every(i => Number.isInteger(c.stats[c.moves[i][2]]?.[0])))) {
         throw Error("incomplete matchup data");
       }
@@ -100,11 +101,11 @@ window.SF6Matchups = ({node, read, signed, matches, render}) => {
     if (!player) return [];
     const c = roster[player];
     return c.normals.map(i => {
-      const [,title,cmd,speed,active,,,,cancel] = c.moves[i];
+      const [,title,cmd,speed,,,,,cancel] = c.moves[i];
       const [damage,range] = c.stats[cmd];
       // Honda's first active frame of standing HP hits airborne targets only (FAT).
       const grounded = c.id === "ehonda" && cmd === "5HP" ? 9 : speed;
-      return {title,cmd,speed:grounded,damage,range,cancel,multi:active.includes(",")};
+      return {title,cmd,speed:grounded,damage,range,cancel,multi:c.multiHit.includes(cmd),hint:c.normalHints[cmd]};
     }).sort((a,b) => a.speed - b.speed || Number(a.cmd.endsWith("K")) - Number(b.cmd.endsWith("K")));
   }
 
@@ -121,8 +122,9 @@ window.SF6Matchups = ({node, read, signed, matches, render}) => {
       if (!b) continue;
       const roles = [b === safe && "안정", b === power && "최대 기본 대미지", b === far && "긴 리치"];
       const facts = [b.speed + "F", gap === b.speed ? "최속 입력" : "여유 " + (gap - b.speed) + "F",
-        b === power && b.damage + (b.multi ? " (전타)" : ""), b.cancel && "캔슬 " + b.cancel];
+        b === power && b.damage + (b.multi ? " (전타 기준)" : ""), b.cancel && "캔슬 " + b.cancel];
       lines.push(roles.filter(Boolean).join("·") + "  " + b.cmd + " " + b.title + " / " + facts.filter(Boolean).join(" · "));
+      if (b.hint) lines.push("↳ " + b.hint + " (FAT)");
     }
     return lines.join("\n");
   }
@@ -143,7 +145,8 @@ window.SF6Matchups = ({node, read, signed, matches, render}) => {
     return punish(-value,buttons);
   }
 
-  function advice(box, row, cases, name, buttons) {
+  function advice(box, index, name, buttons) {
+    const c = roster[name], row = c.moves[index], cases = c.variants[index];
     for (const [when,value] of cases || [["",row[6]]]) {
       const result = node("strong", "", "mu-result");
       if (when) result.append(node("b", when + " " + frames(value) + "  "));
@@ -152,7 +155,12 @@ window.SF6Matchups = ({node, read, signed, matches, render}) => {
     }
     const notes = [];
     if (row[8]) notes.push("캔슬 주의 · 후속 입력 확인");
-    if (row[4].includes(",") || row[11].includes("Alon(1)")) notes.push("다단기 · 마지막 판정 확인");
+    if (c.normals.includes(index)) {
+      if (c.multiHit.includes(row[2])) notes.push("다단기 · 대미지는 전타 적중 기준");
+      if (c.normalHints[row[2]]) notes.push(c.normalHints[row[2]] + " (FAT)");
+    } else if (row[4].includes(",") || row[11].includes("Alon(1)")) {
+      notes.push("마지막 판정 확인");
+    }
     if (row[0] === "필살기" || row[6] <= -4 || cases?.some(([,v]) => v <= -4)) notes.push("끝거리·늦은 가드 주의");
     if (notes.length) box.append(node("small",notes.join(" / "),"mu-caution"));
   }
@@ -161,7 +169,7 @@ window.SF6Matchups = ({node, read, signed, matches, render}) => {
       const row = c.moves[index], cases = c.variants[index];
       const section = node("article", "", "mu-card mu-" + cls);
       section.append(node("h3", title), label(row,cases), node("p",tip));
-      advice(section,row,cases,opponent,buttons);
+      advice(section,index,opponent,buttons);
       return section;
     }
     const [plus, punish, reversal] = c.focus;
@@ -196,21 +204,26 @@ window.SF6Matchups = ({node, read, signed, matches, render}) => {
   }
   function list(content, name, c, buttons, query) {
     const speed = buttons[0]?.speed || 4;
+    const predicate = frameQuery(query);
     const rows = c.moves.flatMap((r,i) => {
       if (group.value && group.value !== r[0]) return [];
       const cases = c.variants[i];
-      const values = cases ? cases.map(pair => pair[1]) : [r[6]];
-      if (filter.value === "punish" && !values.some(n => Number.isInteger(n) && n <= -speed)) return [];
-      if (filter.value === "plus" && !values.some(n => Number.isInteger(n) && n > 0)) return [];
+      // Both filters must match the same guard situation, never opposite hits of one move.
+      const selected = (cases || [["",r[6]]]).filter(([,n]) => {
+        if (filter.value === "punish" && !(Number.isInteger(n) && n <= -speed)) return false;
+        if (filter.value === "plus" && !(Number.isInteger(n) && n > 0)) return false;
+        return !predicate || predicate(r[3],r[5],n);
+      });
+      if (!selected.length) return [];
       if (filter.value === "variant" && !cases) return [];
       if (filter.value === "inv" && !r[9]) return [];
       if (filter.value === "mid" && !r[7].includes("중단")) return [];
       if (filter.value === "low" && !r[7].includes("하단")) return [];
-      const fields = [r[0],r[1],r[2],r[3]+"F",frames(r[5]),...values.map(frames),...r.slice(7)];
+      const fields = [r[0],r[1],r[2],r[3]+"F",frames(r[5]),...selected.map(([,v]) => frames(v)),...r.slice(7)];
       if (r[10].includes("점프")) fields.push("j" + r[2]);
       if (cases) fields.push(...cases.map(pair => pair[0]));
       if (r[2].includes("홀드")) fields.push("모으기", "차지", "hold");
-      return matches(fields,query,false) ? [{row:r,cases}] : [];
+      return predicate || matches(fields,query,false) ? [{row:r,cases,i}] : [];
     });
     content.append(node("p", rows.length ? rows.length + "건 · 기술을 펼쳐 반격 후보를 확인하세요." :
       "조건에 맞는 기술이 없습니다. 분류 또는 상황을 전체로 바꿔 보세요.", "mu-count"));
@@ -219,7 +232,7 @@ window.SF6Matchups = ({node, read, signed, matches, render}) => {
     more.type = "button";
     content.append(more);
     function append(count) {
-      for (const {row,cases} of rows.slice(shown, shown + count)) {
+      for (const {row,cases,i} of rows.slice(shown, shown + count)) {
         const detail = node("details","","mu-detail");
         detail.open = Boolean(restore?.open[shown]);
         shown += 1;
@@ -227,7 +240,7 @@ window.SF6Matchups = ({node, read, signed, matches, render}) => {
         heading.append(label(row,cases));
         detail.append(heading, node("small",[row[11], row[4] && "공격 판정 " + row[4] + "F",
           "히트 " + frames(row[5])].filter(Boolean).join(" · ")));
-        advice(detail,row,cases,name,buttons);
+        advice(detail,i,name,buttons);
         more.before(detail);
       }
       if (shown < rows.length) {

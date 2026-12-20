@@ -68,3 +68,13 @@ def test_advice_and_command_coverage() -> None:
                 assert row[2] == "5HP 홀드"
     assert sum(len(c["variants"]) for c in DATA.values()) == 20
     assert DATA["야스민"]["stats"]["5HP"][0] == 900
+
+
+def test_normal_hit_count_and_posture_are_separate_from_active_windows() -> None:
+    for c in DATA.values():
+        assert set(c["multiHit"]) <= c["stats"].keys()
+        assert c["normalHints"].keys() <= c["stats"].keys()
+    assert "5HK" in DATA["사가트"]["multiHit"]
+    assert "5HP" in DATA["테리"]["multiHit"]
+    assert "2HK" not in DATA["에드먼드 혼다"]["multiHit"]
+    assert "앉은" in DATA["춘리"]["normalHints"]["5MK"]

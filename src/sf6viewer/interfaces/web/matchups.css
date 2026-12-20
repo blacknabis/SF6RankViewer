@@ -1,3 +1,4 @@
+#guide-search-help { margin: 0 0 9px; font-size: .82rem; line-height: 1.5; }
 #match-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 0 0 11px; }
 #match-tools label { display: flex; align-items: center; gap: 8px; font-size: .85rem; color: #bdd1e6; white-space: nowrap; }
 #match-tools select { width: auto; }
