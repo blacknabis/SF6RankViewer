@@ -11,6 +11,8 @@
     <script src="/ui/dashboard-controller.js" defer></script>
     <script src="/ui/dashboard-viewer.js" defer></script>
     <link rel="stylesheet" href="/ui/opponent-guide.css">
+    <link rel="stylesheet" href="/ui/matchups.css">
+    <script src="/ui/matchups.js" defer></script>
     <script src="/ui/opponent-guide.js" defer></script>
     <script src="/ui/dashboard.js" defer></script>
     <script src="/ui/broadcast.js" defer></script>
@@ -113,9 +115,27 @@
           </header>
           <div id="guide-nav" aria-label="공략 보기">
             <button type="button" data-guide="summary" aria-pressed="true">핵심</button>
+            <button type="button" data-guide="tactics" aria-pressed="false">실전 대응</button>
+            <button type="button" data-guide="moves" aria-pressed="false">기술별 반격</button>
             <button type="button" data-guide="frames" aria-pressed="false">프레임표</button>
             <button type="button" data-guide="setups" aria-pressed="false">셋업</button>
             <button type="button" data-guide="patch" aria-pressed="false">12.17 패치</button>
+          </div>
+          <div id="match-tools" hidden>
+            <label>내 캐릭터 <select id="match-mine"></select></label>
+            <label id="match-group-label">분류
+              <select id="match-group">
+                <option value="">전체 기술</option><option>기본기</option><option>특수기</option>
+                <option>필살기</option><option>SA</option><option>잡기</option>
+              </select>
+            </label>
+            <label id="match-filter-label">상황
+              <select id="match-filter">
+                <option value="">전체 상황</option><option value="punish">반격 후보</option>
+                <option value="plus">상대 이득</option><option value="inv">무적·아머·반격기</option>
+                <option value="mid">중단</option><option value="low">하단</option>
+              </select>
+            </label>
           </div>
           <input id="guide-search" type="search" placeholder="기술명 · 커맨드 · 프레임  (서강펀, 5HP, −3F)" aria-label="기술명, 커맨드 또는 프레임 검색" hidden>
           <div id="guide-load" role="status" hidden>
@@ -123,7 +143,7 @@
             <button type="button" id="guide-retry" hidden>지금 다시 시도</button>
           </div>
           <div id="guide-content"></div>
-          <footer>2026.12.17 한국어 패치 보관본 · FAT 기본기 자료에 변경 수치 반영 · 공략 노트 및 계산값</footer>
+          <footer>12.17 패치 · 실전 대응과 기술별 반격은 캡콤 기술표 기준 · 기본기 프레임표는 FAT에 패치 수치 반영 · 외부 셋업과 계산값은 거리 검증 필요</footer>
         </section>
         <section class="viewer-kpi-grid" aria-label="전적 핵심 지표">
           <article id="kpi-total" class="kpi-card panel">
@@ -255,7 +275,7 @@
         <section id="guide-settings" class="panel" hidden>
           <h2>직전 상대 공략</h2>
           <p class="muted">마지막으로 수집한 상대 캐릭터의 기본기, 다운 후 셋업과 12.17 패치를 표시합니다.</p>
-          <label><input type="checkbox" id="guide-viewer"> 뷰어에 공략 표시</label>
+          <label><input type="checkbox" id="guide-viewer"> 뷰어에 공략 표시 (실전 대응 · 기술별 반격 포함)</label>
           <label><input type="checkbox" id="guide-overlay"> OBS 전적 화면에 공략 요약 표시</label>
           <label id="guide-extra"><input type="checkbox" id="guide-unverified" disabled> OBS에 미검증 셋업도 포함</label>
           <p class="muted">기본적으로 직접 확인한 셋업만 방송에 표시합니다. 미검증 셋업을 켜면 외부 기록과 계산 예시에도 미검증 표시가 붙습니다.</p>

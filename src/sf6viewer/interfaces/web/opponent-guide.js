@@ -134,7 +134,8 @@
   const viewer = el("viewer"), overlay = el("overlay");
   const unverified = el("unverified");
   const tabs = [...el("nav").querySelectorAll("button")];
-  let previous = "", matchId, tab = "summary", prefs = {viewer:false, overlay:false, unverified:false};
+  let previous = "", mine = "", matchId, tab = "summary", prefs = {viewer:false, overlay:false, unverified:false};
+  const matchups = window.SF6Matchups({node, read, signed, matches, render});
   function frameTable(rows) {
     const table = document.createElement("table");
     const head = table.createTHead().insertRow();
@@ -160,7 +161,8 @@
     el("mode").textContent = select.value ? "직접 선택 · 새 전적 수집 시 자동 복귀" : "직전 상대 · 마지막 수집 기준";
     el("title").textContent = name || "캐릭터를 선택해 주세요";
     for (const btn of tabs) btn.setAttribute("aria-pressed", String(btn.dataset.guide === tab));
-    search.hidden = !["frames","patch"].includes(tab);
+    search.hidden = !["frames","patch","moves"].includes(tab);
+    matchups.controls(tab, Object.keys(book.characters), resolve(mine), Boolean(char));
     const query = plain(search.value);
     const match = row => matches(row, query, tab === "frames");
     content.replaceChildren();
@@ -169,7 +171,9 @@
       content.append(node("p", "직전 상대 자료가 없습니다. 직접 캐릭터를 선택하거나 공통 패치를 볼 수 있습니다."));
       return;
     }
-    if (tab === "summary") {
+    if (tab === "tactics" || tab === "moves") {
+      matchups.show(content, name, tab, query);
+    } else if (tab === "summary") {
       content.append(node("p","12.17  ·  " + char.summary));
       frameTable(highlights(char));
     } else if (tab === "frames") {
@@ -189,6 +193,13 @@
         content.append(box);
       }
       content.append(node("p","공격자 기준 · 다운 이득 − 소모 프레임 + 1이 기상 시점입니다. 기본기 지속이 1F 늦게 닿을 때마다 통상 이득이 1F 늘어납니다. 거리와 낙법은 트레이닝에서 확인하세요."));
+      const wake = node("button","잡힌 뒤 기상 대응 보기","mu-more");
+      wake.type = "button";
+      wake.onclick = () => {
+        el("nav").querySelector('[data-guide="tactics"]').click();
+        content.querySelector(".mu-wake")?.scrollIntoView({block:"nearest"});
+      };
+      content.append(wake);
     } else {
       for (const [label, info] of [[name,char],["공통",book.common]]) {
         if (!info) continue;
@@ -211,7 +222,9 @@
     if (!payload) return;
     const id = payload.latest_match?.id;
     const raw = last(payload);
-    if (matchId === id && previous === raw) return;
+    const player = payload.latest_match?.my_character || payload.viewer_profile?.character || "";
+    if (matchId === id && previous === raw && mine === player) return;
+    mine = player;
     matchId = id;
     previous = raw;
     select.value = "";

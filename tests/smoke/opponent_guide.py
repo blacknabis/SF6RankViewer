@@ -11,7 +11,7 @@ unverified = False
 payload = {
     "status": "ok",
     "schema_version": "2",
-    "latest_match": {"id": "one", "opponent_character": "야스민"},
+    "latest_match": {"id": "one", "opponent_character": "야스민", "my_character": "장기에프"},
     "statistics": {
         "recent_limit": 100,
         "total": {"wins": 4, "losses": 2},
@@ -64,6 +64,60 @@ with sync_playwright() as pw:
     page.wait_for_function("document.querySelector('#guide-title').textContent==='야스민'")
     assert page.is_hidden("#guide-load")
     assert page.locator("#guide-character option").count() == 33
+    page.route("**/matchup-data.json", lambda r: r.fulfill(status=503, body="{}"), times=1)
+    page.click("[data-guide=tactics]")
+    page.wait_for_selector(".mu-grid", timeout=6500)
+    assert "장기에프" in page.inner_text("#match-mine option:checked")
+    assert "2LK" in page.inner_text(".mu-punish")
+    assert "빈틈 2F" in page.inner_text(".mu-pressure")
+    page.set_viewport_size({"width": 1280, "height": 980})
+    page.locator("#guide-panel").screenshot(path="build/matchups.png")
+    page.select_option("#match-mine", "야스민")
+    assert "2LP" in page.inner_text(".mu-punish")
+    page.select_option("#guide-character", "류")
+    assert "최속 입력" in page.inner_text(".mu-punish")
+    page.click("[data-guide=moves]")
+    page.select_option("#match-group", "필살기")
+    page.select_option("#match-filter", "inv")
+    page.fill("#guide-search", "승룡권")
+    assert "대공 무적" in page.inner_text("#guide-content")
+    assert "완전 무적" in page.inner_text("#guide-content")
+    page.fill("#guide-search", "623PP")
+    assert page.locator(".mu-detail").count() == 1
+    page.click(".mu-detail summary")
+    assert "반격 창 40F" in page.inner_text(".mu-detail")
+    page.locator("#guide-panel").screenshot(path="build/punish.png")
+    page.select_option("#guide-character", "캐미")
+    page.fill("#guide-search", "캐논 스트라이크")
+    page.select_option("#match-filter", "punish")
+    assert page.locator(".mu-detail").count() == 0
+    page.click("[data-guide=tactics]")
+    for width in (1280, 390, 320):
+        page.set_viewport_size({"width": width, "height": 840})
+        assert page.evaluate("""()=>{
+          const opponent=document.getElementById('guide-character');
+          const mine=document.getElementById('match-mine');
+          const panel=document.getElementById('guide-panel');
+          for(const opt of [...opponent.options].slice(1)){
+            opponent.value=opt.value;
+            opponent.onchange();
+            if(panel.scrollWidth>panel.clientWidth ||
+                panel.getBoundingClientRect().right>innerWidth)
+              return false;
+            for(const p of [...mine.options].slice(1)){
+              mine.value=p.value;
+              mine.onchange();
+              if(!document.querySelector('.mu-punish strong').textContent.includes('4F'))
+                return false;
+            }
+          }
+          return true;
+        }"""
+        )
+    page.select_option("#guide-character", "")
+    page.select_option("#match-mine", "")
+    assert page.inner_text("#guide-title") == "야스민"
+    page.set_viewport_size({"width": 1280, "height": 800})
     page.click("[data-guide=setups]")
     assert "+38F" in page.inner_text("#guide-content")
     assert page.locator(".guide-tested").count() == 1
@@ -107,6 +161,7 @@ with sync_playwright() as pw:
     """)
     with page.expect_response("**/guide-overlay"):
         page.goto("http://localhost/ui/obs.html")
+    assert page.evaluate("!window.SF6Matchups")
     assert not page.is_visible("#guide-card")
     enabled = True
     page.evaluate("p=>window.SF6Guide.update(p)", payload)
