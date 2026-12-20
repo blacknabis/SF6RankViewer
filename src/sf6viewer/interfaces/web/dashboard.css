@@ -276,6 +276,16 @@ main {
   font-variant-numeric: tabular-nums;
 }
 
+.collection-progress {
+  margin: 0;
+  font-size: .82rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.collection-progress[data-phase="done"] { color: var(--accent); }
+.collection-progress:is([data-phase="result"], [data-phase="rating"], [data-phase="reading"]) { color: var(--accent-cyan); }
+.collection-progress:is([data-phase="waiting"], [data-phase="saved"], [data-phase="error"]) { color: var(--warning); }
+
 .live-badge {
   display: inline-flex;
   align-items: center;

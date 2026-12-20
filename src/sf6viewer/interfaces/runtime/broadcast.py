@@ -136,6 +136,7 @@ class Broadcast:
         self._lock = Lock()
         self._link: _Link | None = None
         self._previous: dict[str, tuple[float, int, int]] = {}
+        self._last_live = False
 
     def _disconnect(self) -> None:
         if self._link:
@@ -152,10 +153,35 @@ class Broadcast:
             try:
                 if self._link is None:
                     self._link = _Link()
-                return self._read(self._link, target, expected)
+                data = self._read(self._link, target, expected)
+                if data["state"] == "ok":
+                    self._last_live = any(row["active"] for row in data["outputs"].values())
+                return data
             except Exception:
                 self._disconnect()
                 return {"state": "offline"}
+
+    def exit_warning(self) -> str:
+        """Read status only. Closing the viewer must never send a stop command."""
+        data = self.poll()
+        labels = {
+            "cz": "기본 방송" if self.config else "치지직",
+            "yt": "YouTube 가로",
+            "vertical": "YouTube 세로",
+        }
+        active = [labels[k] for k, row in data.get("outputs", {}).items() if row["active"]]
+        auto = self.automation_status() if self.automation_status else {}
+        if active:
+            detail = "송출 중인 방송  " + ", ".join(active)
+        elif auto.get("paired") or (data.get("state") != "ok" and self._last_live):
+            detail = "방송이 모두 종료됐는지 확인되지 않았습니다."
+        else:
+            return ""
+        return (
+            detail + "\n\n뷰어를 닫으면 자동 전환과 추가 송출 종료 연동이 중단됩니다.\n"
+            "OBS에서 방송을 중단하고 각 송출이 종료됐는지 확인해 주세요.\n\n"
+            "그래도 뷰어를 종료하시겠습니까?"
+        )
 
     def _read(self, link: _Link, target: str | None, expected: str | None) -> Data:
         req = link.request

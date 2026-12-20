@@ -206,6 +206,68 @@ def test_vertical_constraints(pair: simulcast.Pairing, case: str) -> None:
     assert obs.calls == ["start_output"]
 
 
+@pytest.mark.parametrize("rejected", ["start_output", "start_streaming"])
+def test_rejected_start_never_claims_a_manual_stream(
+    pair: simulcast.Pairing, rejected: str,
+) -> None:
+    class Reject(Fake):
+        def request(self, kind: str, **p: Any) -> Row:
+            if kind == "CallVendorRequest" and p.get("requestType") == rejected:
+                return {"responseData": {"success": False}}
+            return super().request(kind, **p)
+
+    obs = Reject()
+    obs.main = False
+    pair.attach(obs.link)
+    obs.main = True
+    with pytest.raises(ValueError, match="Output request failed"):
+        pair.event(obs.link, event(), 1)
+        pair.tick(obs.link, True, 2)
+    vertical = rejected == "start_streaming"
+    assert ("vertical" if vertical else "yt") not in pair.owned
+    if vertical:
+        obs.vert = True
+    else:
+        obs.yt = True
+    pair.attach(obs.link)
+    pair.tick(obs.link, True, 4)
+    obs.main = False
+    pair.tick(obs.link, False, 5)
+    assert obs.vert if vertical else obs.yt
+    assert obs.calls == (["start_output", "stop_output"] if vertical else [])
+
+
+@pytest.mark.parametrize("elapsed", [None, 2, 49])
+def test_new_socket_only_stops_outputs_continuous_across_gap(
+    pair: simulcast.Pairing, monkeypatch: pytest.MonkeyPatch, elapsed: int | None,
+) -> None:
+    old = Fake()
+    pair.event(old.link, event(), 1)
+    pair.tick(old.link, True, 2)
+    pair.tick(old.link, True, 30)
+    monkeypatch.setattr(simulcast, "monotonic", lambda: 51)
+
+    class Reconnected(Fake):
+        def request(self, kind: str, **p: Any) -> Row:
+            if kind == "GetOutputStatus":
+                if elapsed is None:
+                    raise ValueError("duration unavailable")
+                return {"outputActive": True, "outputDuration": elapsed * 1000}
+            return super().request(kind, **p)
+
+    new = Reconnected()
+    new.main = False
+    new.yt = new.vert = True
+    pair.attach(new.link)
+    pair.tick(new.link, False, 51)
+    if elapsed == 49:
+        assert new.calls == ["stop_streaming", "stop_output"]
+        assert not pair.unverified
+    else:
+        assert new.yt and new.vert and not new.calls
+        assert pair.unverified == {"vertical", "yt"} and not pair.owned
+
+
 def test_horizontal_manual_stop_and_no_automatic_restart(pair: simulcast.Pairing) -> None:
     obs = Fake()
     pair.event(obs.link, event(), 1)
@@ -597,6 +659,14 @@ class SetupOBS(Fake):
         self.requests.append(kind)
         if kind == "GetSceneList":
             return {"scenes": [{"sceneName": name} for name in ("Lobby", "Arena", "Break")]}
+        if kind == "GetVideoSettings":
+            return {"baseWidth": 1920, "baseHeight": 1080}
+        if kind == "GetSceneItemList":
+            return {"sceneItems": [{
+                "sourceName": "Fighter", "sceneItemEnabled": True,
+                "sceneItemTransform": {"sourceWidth": 1920, "sourceHeight": 1080,
+                                       "alignment": 5, "positionX": 0, "positionY": 0},
+            }]}
         if kind == "GetInputList":
             return {"inputs": [
                 {"inputName": "Fighter", "inputKind": "game_capture"},
@@ -624,6 +694,40 @@ def setup_obs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SetupOBS:
     monkeypatch.setenv("APPDATA", str(tmp_path))
     monkeypatch.setattr(broadcast, "_Link", lambda: obs)
     return obs
+
+
+def test_preflight_observes_current_setup_without_start_or_switch(
+    tmp_path: Path, setup_obs: SetupOBS, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sf6viewer.interfaces.runtime import viewer_tools
+
+    setup = obs_setup.ObsSetup(tmp_path)
+    worker = {"viewer": "idle"}
+    assert viewer_tools.preflight(setup, worker, True)["state"] == "setup"
+    setup.inspect()
+    assert setup.save(setup_obs.options())["ok"]
+    assert viewer_tools.preflight(setup, worker, True)["state"] == "restart"
+    setup = obs_setup.ObsSetup(tmp_path)
+    result = viewer_tools.preflight(setup, worker, True)
+    assert result["checks"]["source"] and not result["checks"]["signal"]
+    assert "GetSourceScreenshot" in setup_obs.requests
+    monkeypatch.setattr(viewer_tools, "_signal", lambda link, source: source == "Fighter")
+    assert all(viewer_tools.preflight(setup, worker, False)["checks"].values())
+    original = setup_obs.request
+    monkeypatch.setattr(
+        setup_obs, "request",
+        lambda kind, **p: {"sceneItems": []} if kind == "GetSceneItemList"
+        else original(kind, **p),
+    )
+    missing = viewer_tools.preflight(setup, worker, True)
+    assert missing["layout"] == {"rank": "missing", "game": "missing"}
+    assert not missing["checks"]["rank"] and not missing["checks"]["game"]
+    setup_obs.main = True
+    assert viewer_tools.preflight(setup, worker, True)["state"] == "live"
+    setup_obs.profile = "other"
+    assert viewer_tools.preflight(setup, worker, True)["state"] == "scope"
+    assert not setup_obs.calls
+    assert not any(req.startswith("Set") for req in setup_obs.requests)
 
 
 def test_first_install_and_new_scene_names(

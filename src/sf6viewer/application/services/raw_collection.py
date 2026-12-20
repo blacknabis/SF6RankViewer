@@ -113,6 +113,7 @@ class CollectionPersistResult:
     normalized_count: int
     duplicate_count: int
     quarantine_count: int
+    latest_insert_ms: int | None = None
 
 
 class RawFirstCollectionService:
@@ -155,6 +156,7 @@ class RawFirstCollectionService:
             raise TypeError("normalizer must be callable")
 
         normalized_count = 0
+        latest_insert_ms: int | None = None
         duplicate_count = 0
         quarantine_count = 0
 
@@ -234,6 +236,7 @@ class RawFirstCollectionService:
                 duplicate_count += 1
             elif outcome is InsertOutcome.NEW:
                 normalized_count += 1
+                latest_insert_ms = max(latest_insert_ms or 0, match.occurred_at_ms)
             else:
                 raise RuntimeError("unknown match insert outcome")
 
@@ -256,6 +259,7 @@ class RawFirstCollectionService:
             normalized_count=normalized_count,
             duplicate_count=duplicate_count,
             quarantine_count=quarantine_count,
+            latest_insert_ms=latest_insert_ms,
         )
         ensure_completed_counts(
             result.raw_count,

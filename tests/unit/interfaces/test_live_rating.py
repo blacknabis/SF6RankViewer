@@ -5,7 +5,7 @@ import asyncio
 import pytest
 
 from sf6viewer.infrastructure.buckler.profile_capture import normalize_profile
-from sf6viewer.interfaces.runtime.collection_clock import BroadcastCue, CollectionClock
+from sf6viewer.interfaces.runtime.collection_clock import BroadcastCue, CollectionClock, RatingClock
 from sf6viewer.interfaces.runtime.updates import ViewerUpdates
 
 
@@ -48,6 +48,58 @@ async def test_updates_emit_revision_only_and_stop() -> None:
     assert await anext(stream, None) is None
 
 
+def test_rating_retry_deadlines_are_bounded_and_replaced_by_new_matches() -> None:
+    c = RatingClock()
+    c.start(100, True)
+    for due in [105, 115, 130]:
+        assert c.due == due
+        c.complete(due + .5, True)
+    assert not c.deadlines
+    c.start(200, True)
+    c.complete(218, True)
+    assert c.due == 230
+    c.start(220, True)
+    assert c.due == 225
+    c.complete(226, False)
+    assert not c.deadlines
+
+
+def test_rating_retry_matches_display_rules_and_handles_read_failure() -> None:
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from typing import cast
+
+    from sqlalchemy.orm import Session
+
+    from sf6viewer.interfaces.runtime.desktop import NativeLoginBridge
+
+    bridge = NativeLoginBridge.__new__(NativeLoginBridge)
+    match = SimpleNamespace(
+        account_id=1, my_character="야스민", my_mr=1700, result="WIN",
+        occurred_at_ms=10, created_at_ms=20,
+    )
+    profile = SimpleNamespace(account_id=1, character="야스민", mr=1695, observed_at_ms=21)
+
+    def session() -> Session:
+        rows = iter([match, profile])
+        return cast(Session, nullcontext(SimpleNamespace(scalar=lambda _: next(rows))))
+
+    bridge._session_factory = session
+    assert bridge._rating_pending({"ok": False, "code": "UPSTREAM.TIMEOUT"})
+    assert not bridge._rating_pending({"ok": False, "code": "SESSION.EXPIRED"})
+    assert not bridge._rating_pending({"ok": False, "code": "UPSTREAM.RATE_LIMITED"})
+    assert bridge._rating_pending({"ok": True})
+    profile.mr = 1700
+    assert bridge._rating_pending({"ok": True})
+    profile.mr = 1706
+    assert not bridge._rating_pending({"ok": True})
+    assert bridge._rating_pending({"ok": False, "code": "UPSTREAM.UNAVAILABLE"})
+    profile.observed_at_ms = 19
+    assert bridge._rating_pending({"ok": True})
+    match.my_mr = None
+    assert not bridge._rating_pending({"ok": True})
+
+
 def test_profile_retry_does_not_delay_or_repeat_match_queries(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -74,6 +126,10 @@ def test_profile_retry_does_not_delay_or_repeat_match_queries(
             if calls.count("PROFILE") == 2:
                 retried.set()
             return {"ok": True}
+
+        def _refresh_rating(self, reason: str) -> bool:
+            self.run_scheduled_collection("PROFILE", collection_reason=reason)
+            return False
 
         def close(self) -> None:
             pass

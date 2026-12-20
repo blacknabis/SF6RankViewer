@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+from time import monotonic
 from urllib.parse import urlsplit
 
 from .broadcast import OUTPUTS, Data, _Link
@@ -146,9 +147,36 @@ class Pairing:
         self.confirmed: set[str] = set()
         self.last_stop: dict[str, float] = {}
         self.closing: set[str] = set()
+        self._link: _Link | None = None
+        self._seen: dict[str, float] = {}
+        self.unverified: set[str] = set()
+
+    def _continuous(self, link: _Link, key: str) -> bool:
+        # An output started during the gap cannot predate our last observation.
+        # A matching plugin name alone never grants permission to stop a stream.
+        if key not in self._seen:
+            return False
+        try:
+            status = link.request("GetOutputStatus", outputName=OUTPUTS[key])
+            duration = status.get("outputDuration")
+            now = monotonic()
+            return bool(
+                status["outputActive"] and type(duration) is int
+                and now - self._seen[key] + 0.5 < duration / 1000
+                <= now - self.owned[key] + 0.5
+            )
+        except (KeyError, ValueError, OSError):
+            return False
 
     def attach(self, link: _Link) -> None:
         active = link.request("GetStreamStatus")["outputActive"]
+        if self._link is not link and self.owned:
+            scoped = in_scope(link, self.scope)
+            for key in tuple(self.owned):
+                if not scoped or not self._continuous(link, key):
+                    self.release(key)
+                    self.unverified.add(key)
+        self._link = link
         self.until = 0
         if not active:
             self.live = False
@@ -170,11 +198,14 @@ class Pairing:
 
     def release(self, k: str) -> None:
         self.owned.pop(k, None)
+        self._seen.pop(k, None)
         self.confirmed.discard(k)
         self.closing.discard(k)
         self.last_stop.pop(k, None)
 
     def event(self, link: _Link, e: Data, now: float) -> None:
+        if self._link is None:
+            self._link = link
         if pending_stop(e):
             self.until = 0
             if e["eventType"] == "StreamStateChanged":
@@ -199,8 +230,9 @@ class Pairing:
         if not horizontal_active(link):
             if any(pending_stop(queued) for queued in link.events):
                 return
-            self.owned["yt"] = now
             vendor(link, "start_output")
+            self.unverified.discard("yt")
+            self.owned["yt"] = now
         self.until = now + 25
 
     def tick(self, link: _Link, active: bool, now: float) -> None:
@@ -228,6 +260,7 @@ class Pairing:
                 continue
             if running:
                 self.confirmed.add(key)
+                self._seen[key] = now
             elif key in self.confirmed or now - self.owned[key] > 15:
                 self.release(key)
                 if key == "yt":
@@ -248,5 +281,6 @@ class Pairing:
                 and horizontal_active(link)
                 and not any(pending_stop(e) for e in link.events)
             ):
-                self.owned["vertical"] = now
                 vendor(link, "start_streaming")
+                self.unverified.discard("vertical")
+                self.owned["vertical"] = now

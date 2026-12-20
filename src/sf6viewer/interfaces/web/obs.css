@@ -1,4 +1,22 @@
 :root { color-scheme: dark; }
+.stats-row.show-guide :is(.stat-card-character, .stat-card-player) { visibility: hidden; }
+#guide-card {
+  position: absolute;
+  top: 10px;
+  left: 480px;
+  width: 455px;
+  height: 160px;
+  overflow: hidden;
+  padding: 9px 12px;
+  font: 700 20px/1.65 "Segoe UI", sans-serif;
+  text-shadow: 1px 2px 3px #000, 0 0 6px #000;
+}
+#guide-card strong { color: #72ffdf; }
+#guide-card.guide-caution strong { color: #ffcf72; }
+#guide-card div {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
 * { box-sizing: border-box; }
 html, body { width: 1400px; height: 180px; }
 body {

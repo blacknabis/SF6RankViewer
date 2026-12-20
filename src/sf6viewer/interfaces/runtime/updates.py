@@ -11,6 +11,7 @@ from fastapi.responses import StreamingResponse
 class ViewerUpdates:
     def __init__(self) -> None:
         self.revision = 1
+        self.guide_overlay = (False, False)
         self.closed = Event()
 
     def publish(self) -> None:
@@ -27,6 +28,11 @@ class ViewerUpdates:
             await asyncio.sleep(0.1)
 
     def attach(self, app: FastAPI) -> None:
+        @app.get("/api/v1/guide-overlay", include_in_schema=False)
+        async def guide_overlay() -> dict[str, bool]:
+            enabled, unverified = self.guide_overlay
+            return {"enabled": enabled, "unverified": enabled and unverified}
+
         @app.get("/api/v1/viewer-events", include_in_schema=False)
         async def stream() -> StreamingResponse:
             return StreamingResponse(

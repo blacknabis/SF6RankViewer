@@ -84,6 +84,25 @@
     return result;
   }
 
+  function progressText(progress) {
+    if (!progress || !Number.isSafeInteger(progress.seconds) || progress.seconds < 0) return "";
+    const seconds = progress.seconds;
+    const ago = seconds < 1 ? "방금" : seconds < 60 ? seconds + "초 전"
+      : seconds < 3600 ? Math.floor(seconds / 60) + "분 전" : Math.floor(seconds / 3600) + "시간 전";
+    switch (progress.phase) {
+      case "playing": return "대전 진행 중";
+      case "reading": return "전적 조회 중";
+      case "result": return "결과 감지 · 전적 조회 중";
+      case "waiting": return "새 전적 반영 대기 · 재조회 예정";
+      case "rating": return "전적 반영 완료 · MR 확인 중";
+      case "saved": return "전적 반영 완료 · MR 미확정";
+      case "done": return "전적 반영 완료 · " + ago;
+      case "checked": return "전적 조회 완료 · " + ago;
+      case "error": return "조회 실패 · 수집/연결 관리 확인";
+      default: return "";
+    }
+  }
+
   function autoCollectionState(autoStatus, nowMs = Date.now()) {
     const safe = autoStatus && autoStatus.ok === true
       && typeof autoStatus.enabled === "boolean"
@@ -435,6 +454,7 @@
     loadNextFeed,
     normalizeBridgePreferences,
     normalizeTabHash,
+    progressText,
     refreshRegions,
     systemRegionPresentation,
     withTimeout

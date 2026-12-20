@@ -8,6 +8,7 @@ material never cross this boundary.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import socket
@@ -70,12 +71,14 @@ from sf6viewer.infrastructure.db.models.raw_records import RawRecordModel
 from sf6viewer.infrastructure.db.models.settings import SettingsModel
 from sf6viewer.infrastructure.db.unit_of_work import SqlAlchemyUnitOfWorkFactory
 from sf6viewer.infrastructure.logging import JsonlLogSink
-from sf6viewer.infrastructure.storage.app_paths import AppPaths
+from sf6viewer.infrastructure.storage.app_paths import AppPaths, atomic_write_bytes
 from sf6viewer.interfaces.api import create_read_api
-from sf6viewer.interfaces.runtime import automation
+from sf6viewer.interfaces.api.match_delta import post_match_mr
+from sf6viewer.interfaces.runtime import automation, viewer_tools
 from sf6viewer.interfaces.runtime.broadcast import Broadcast
-from sf6viewer.interfaces.runtime.collection_clock import BroadcastCue, CollectionClock
+from sf6viewer.interfaces.runtime.collection_clock import BroadcastCue, CollectionClock, RatingClock
 from sf6viewer.interfaces.runtime.obs_setup import ObsSetup
+from sf6viewer.interfaces.runtime.session_report import SessionReport
 from sf6viewer.interfaces.runtime.updates import ViewerUpdates
 
 LOOPBACK_HOST = "127.0.0.1"
@@ -110,7 +113,10 @@ class NativeLoginBridge:
     def __init__(self, paths: AppPaths, session_factory: Callable[[], Session]) -> None:
         self._obs_setup = ObsSetup(paths.root)
         self._broadcast = Broadcast(self._obs_setup.active)
+        self._report = SessionReport(paths.root, session_factory)
         self._viewer_updates = ViewerUpdates()
+        self._progress = ("idle", monotonic())
+        self._latest_insert_ms: int | None = None
         self._paths = paths
         self._session_factory = session_factory
         self._log_sink = JsonlLogSink(paths.logs_dir)
@@ -131,8 +137,94 @@ class NativeLoginBridge:
         self._collection_dispatcher: Callable[[str], dict[str, bool | str | int]] | None = None
         self._auto_collection_controller: Callable[[bool], None] | None = None
 
+    def guide_preferences(self) -> dict[str, bool]:
+        """Keep both optional surfaces private by default, even for damaged preferences."""
+        try:
+            data = json.loads((self._paths.root / "opponent-guide.json").read_bytes())
+            if isinstance(data, dict) and all(
+                type(data.get(k)) is bool for k in ("viewer", "overlay")
+            ):
+                return {
+                    "viewer": data["viewer"],
+                    "overlay": data["overlay"],
+                    "unverified": data.get("unverified") is True,
+                }
+        except (OSError, ValueError):
+            pass
+        return {"viewer": False, "overlay": False, "unverified": False}
+
+    def set_guide_preferences(
+        self, viewer: bool, overlay: bool, unverified: bool = False
+    ) -> bool:
+        flags = {"viewer": viewer, "overlay": overlay, "unverified": unverified}
+        if any(type(flag) is not bool for flag in flags.values()):
+            return False
+        with self._settings_lock:
+            try:
+                atomic_write_bytes(
+                    self._paths.root / "opponent-guide.json",
+                    json.dumps(flags).encode(),
+                )
+            except OSError:
+                return False
+            self._viewer_updates.guide_overlay = (overlay, unverified)
+            self._viewer_updates.publish()
+        return True
+
+    def collection_progress(self) -> dict[str, str | int]:
+        """One in-memory snapshot, with no account or OBS details."""
+        phase, since = self._progress
+        return {"phase": phase, "seconds": max(0, int(monotonic() - since))}
+
+    def _allow_close(self, confirm: Callable[[str, str], bool]) -> bool:
+        if not self._obs_setup.legacy and self._obs_setup.active is None:
+            return True
+        warning = self._broadcast.exit_warning()
+        return not warning or bool(confirm("SF6Viewer 방송 종료 확인", warning))
+
     def obs_preferences(self) -> dict[str, object]:
         return self._obs_setup.status()
+
+    def _worker_status(self) -> dict[str, object]:
+        fn = self._broadcast.automation_status
+        return fn() if fn else {}
+
+    def preflight(self) -> dict[str, object]:
+        return viewer_tools.preflight(
+            self._obs_setup, self._worker_status(),
+            self.auto_collection_status().get("enabled") is True,
+        )
+
+    def last_broadcast(self) -> dict[str, object]:
+        try:
+            return self._report.read()
+        except Exception:
+            return {"state": "failed"}
+
+    def check_release(self) -> dict[str, object]:
+        return viewer_tools.check_release()
+
+    def open_release_page(self) -> bool:
+        import webbrowser
+
+        return webbrowser.open(viewer_tools.RELEASE_PAGE)
+
+    def export_diagnostics(self) -> dict[str, object]:
+        try:
+            with self._session_factory() as db:
+                name = viewer_tools.export_diagnostics(
+                    db, self._paths.root, self._obs_setup, self._worker_status(),
+                )
+            return {"ok": True, "name": name}
+        except Exception:
+            return {"ok": False}
+
+    def open_diagnostics_folder(self) -> bool:
+        try:
+            os.startfile(self._paths.root / "diagnostics")
+            return True
+        except OSError:
+            return False
 
     def obs_inspect(self, outputs: bool = False) -> dict[str, object]:
         return self._obs_setup.inspect(outputs)
@@ -143,7 +235,7 @@ class NativeLoginBridge:
     def broadcast_status(self) -> dict[str, object]:
         if not self._obs_setup.legacy and self._obs_setup.active is None:
             return {"state": "disabled"}
-        return self._broadcast.poll()
+        return {**self._broadcast.poll(), "report_at": self._report.latest()}
 
     def broadcast_scene(self, target: str, expected: str) -> dict[str, object]:
         if not self._obs_setup.legacy and self._obs_setup.active is None:
@@ -491,6 +583,7 @@ class NativeLoginBridge:
                 lambda job_id: self._collect_profile(job_id, collection_reason=collection_reason),
             )
         if key == "MATCHES":
+            self._latest_insert_ms = None
             result = self._admit_collection(
                 "MATCHES",
                 lambda job_id: self._collect_matches(job_id, collection_reason=collection_reason),
@@ -501,32 +594,40 @@ class NativeLoginBridge:
                 inserted = int(result["normalized"]) > 0
                 if inserted:
                     self._viewer_updates.publish()
+                    self._progress = ("rating", monotonic())
                     if self._refresh_rating(collection_reason):
                         result["rating_pending"] = True
             return result
         return {"ok": False, "code": "INTERNAL.UNEXPECTED"}
 
     def _refresh_rating(self, reason: str) -> bool:
-        # Request one delayed profile-only retry for a stale banner. A failed
-        # profile read never changes the result of a committed match job.
+        # A failed profile read never changes the result of a committed match job.
         try:
             outcome = self.run_scheduled_collection("PROFILE", collection_reason=reason)
-            if outcome.get("status") == "NORMALIZED":
-                with self._session_factory() as db:
-                    profile = db.scalar(select(ProfileSnapshotModel).where(
-                        ProfileSnapshotModel.account_id == 1
-                    ).order_by(ProfileSnapshotModel.observed_at_ms.desc()).limit(1))
-                    match = db.scalar(select(MatchModel).where(
-                        MatchModel.account_id == 1
-                    ).order_by(MatchModel.occurred_at_ms.desc()).limit(1))
-                    return bool(
-                        profile and match and match.my_mr
-                        and profile.character == match.my_character
-                        and profile.mr == match.my_mr
-                    )
         except Exception:
+            return True
+        return self._rating_pending(outcome)
+
+    def _rating_pending(self, outcome: dict[str, bool | str | int]) -> bool:
+        if str(outcome.get("code", "")).startswith("SESSION.") or outcome.get("code") in {
+            "UPSTREAM.RATE_LIMITED", "UPSTREAM.CONTRACT_CHANGED",
+        }:
             return False
-        return False
+        try:
+            with self._session_factory() as db:
+                match = db.scalar(select(MatchModel).where(
+                    MatchModel.account_id == 1
+                ).order_by(MatchModel.occurred_at_ms.desc()).limit(1))
+                if not match or not match.my_mr or match.result not in ("WIN", "LOSE"):
+                    return False
+                if outcome.get("ok") is not True:
+                    return True
+                profile = db.scalar(select(ProfileSnapshotModel).where(
+                    ProfileSnapshotModel.account_id == 1
+                ).order_by(ProfileSnapshotModel.observed_at_ms.desc()).limit(1))
+                return post_match_mr(match, profile, ambiguous=False) is None
+        except Exception:
+            return True
 
     def _request_collection(self, key: str) -> dict[str, bool | str | int]:
         dispatcher = self._collection_dispatcher
@@ -678,6 +779,7 @@ class NativeLoginBridge:
                         else JobState.SUCCEEDED,
                     )
                     uow.commit()
+            self._latest_insert_ms = result.latest_insert_ms
             return {
                 "ok": True,
                 "normalized": result.normalized_count,
@@ -983,11 +1085,46 @@ class AutoCollectionScheduler:
     def _run(self) -> None:
         clock = CollectionClock(self._interval_seconds, monotonic())
         profile_pending = True
-        rating_due = float("inf")
+        rating = RatingClock()
+
+        def show(phase: str) -> None:
+            self._bridge._progress = (phase, monotonic())
+
+        def finish_rating(pending: bool) -> None:
+            rating.complete(monotonic(), pending)
+            if clock.rechecks:
+                show("waiting")
+            elif rating.deadlines:
+                show("rating")
+            else:
+                show("saved" if pending else "done")
+
+        def finish_match(result: dict[str, bool | str | int]) -> None:
+            ok = result.get("ok") is True
+            inserted = ok and int(result.get("normalized", 0)) > 0
+            now = monotonic()
+            if self._automatic_collection_enabled():
+                # Compare Buckler's replay time with the HUD cue on the same clock.
+                stamp = getattr(self._bridge, "_latest_insert_ms", None) if inserted else None
+                replay_at = now - (_now_ms() - stamp) / 1000 if stamp is not None else None
+                clock.complete(now, ok, inserted, replay_at=replay_at)
+                if inserted:
+                    rating.start(now, bool(result.get("rating_pending")))
+            if not ok:
+                show("error")
+            elif clock.rechecks:
+                show("waiting")
+            elif rating.deadlines:
+                show("rating")
+            elif inserted:
+                show("saved" if result.get("rating_pending") else "done")
+            else:
+                show("checked")
+
         try:
             while not self._stopped.is_set():
                 timeout = (
-                    max(0.0, min(clock.due, rating_due) - monotonic())
+                    max(0.0, min(clock.due, rating.due) - monotonic())
                     if self._automatic_collection_enabled()
                     else None
                 )
@@ -998,9 +1135,14 @@ class AutoCollectionScheduler:
 
                 if isinstance(request, BroadcastCue):
                     clock.signal(request, self._automatic_collection_enabled())
+                    if not clock.live and not rating.deadlines:
+                        show("idle")
+                    elif request.kind == "begin" and not clock.rechecks and not rating.deadlines:
+                        show("playing" if self._automatic_collection_enabled() else "idle")
                     continue
                 if request is _AUTO_COLLECTION_STATE_CHANGED:
-                    rating_due = float("inf")
+                    rating = RatingClock()
+                    show("idle")
                     clock.reset(monotonic())
                     if not self._automatic_collection_enabled():
                         # Playwright belongs to this scheduler thread.  Closing
@@ -1011,21 +1153,19 @@ class AutoCollectionScheduler:
 
                 if isinstance(request, tuple):
                     key, completed, result = request
+                    if key == "MATCHES":
+                        show("reading")
                     result.update(self._bridge.run_scheduled_collection(key))
                     if key == "PROFILE" and result.get("ok") is True:
                         profile_pending = False
-                        rating_due = float("inf")
-                    elif key == "MATCHES" and result.get("normalized"):
-                        rating_due = (monotonic() + 5 if result.get("rating_pending")
-                                      else float("inf"))
-                    completed.set()
-                    if self._automatic_collection_enabled():
-                        if key == "MATCHES":
-                            clock.complete(monotonic(), result.get("ok") is True,
-                                           int(result.get("normalized", 0)) > 0)
-                        elif not clock.live:
+                        if rating.deadlines:
+                            finish_rating(self._bridge._rating_pending(result))
+                        if not clock.live:
                             clock.due = monotonic() + self._interval_seconds
-                    else:
+                    elif key == "MATCHES":
+                        finish_match(result)
+                    completed.set()
+                    if not self._automatic_collection_enabled():
                         self._bridge.close()
                     continue
 
@@ -1033,9 +1173,9 @@ class AutoCollectionScheduler:
                     break
                 if not self._automatic_collection_enabled():
                     continue
-                if rating_due <= monotonic() and rating_due < clock.due:
-                    rating_due = float("inf")
-                    self._bridge.run_scheduled_collection("PROFILE", collection_reason="SCHEDULED")
+                if rating.due <= monotonic() and rating.due < clock.due:
+                    show("rating")
+                    finish_rating(self._bridge._refresh_rating("SCHEDULED"))
                     continue
                 if profile_pending:
                     profile_result = self._bridge.run_scheduled_collection(
@@ -1043,20 +1183,17 @@ class AutoCollectionScheduler:
                     )
                     profile_pending = profile_result.get("ok") is not True
                 if not self._stopped.is_set() and self._automatic_collection_enabled():
+                    show("result" if clock.rechecks and clock.result_window else "reading")
                     match_result = self._bridge.run_scheduled_collection(
                         "MATCHES", collection_reason="SCHEDULED"
                     )
-                    if match_result.get("normalized"):
-                        rating_due = (monotonic() + 5 if match_result.get("rating_pending")
-                                      else float("inf"))
                     if match_result.get("code") in {
                         "SESSION.MISSING",
                         "SESSION.EXPIRED",
                         "SESSION.ACCOUNT_MISMATCH",
                     }:
                         profile_pending = True
-                    clock.complete(monotonic(), match_result.get("ok") is True,
-                                   int(match_result.get("normalized", 0)) > 0)
+                    finish_match(match_result)
                 elif not self._automatic_collection_enabled():
                     self._bridge.close()
         finally:
@@ -1243,11 +1380,11 @@ def _compose_application(session_factory: Callable[[], Session]) -> FastAPI:
     return app
 
 
-def _open_desktop_window(url: str, *, js_api: object) -> None:
+def _open_desktop_window(url: str, *, js_api: NativeLoginBridge) -> None:
     """Open the same-origin dashboard and block until its pywebview window closes."""
     import webview
 
-    webview.create_window(
+    window = webview.create_window(
         f"SF6Viewer v{__version__}",
         url=url,
         width=1280,
@@ -1256,6 +1393,8 @@ def _open_desktop_window(url: str, *, js_api: object) -> None:
         js_api=js_api,
         minimized=os.environ.get("SF6VIEWER_BACKGROUND_START") == "1",
     )
+    if window is not None:
+        window.events.closing += lambda: js_api._allow_close(window.create_confirmation_dialog)
     webview.start(debug=False, http_server=False, private_mode=True)
 
 
@@ -1309,6 +1448,10 @@ def run_desktop() -> int:
         server.start()
         bridge = NativeLoginBridge(paths, session_factory)
         bridge._viewer_updates = application.state.viewer_updates
+        guide = bridge.guide_preferences()
+        if guide["overlay"]:
+            bridge._viewer_updates.guide_overlay = (True, guide["unverified"])
+            bridge._viewer_updates.publish()
         # Only the process owning the fixed loopback port may reconcile jobs.
         # Keep this out of bridge construction and before starting new work.
         bridge._recover_interrupted_collections()
@@ -1333,6 +1476,7 @@ def run_desktop() -> int:
                 runtime=setup.runtime if setup.active else None,
             )
             bridge._broadcast.automation_status = worker.status
+            worker.observe_stream = bridge._report.observe
             worker.thread.start()
         _open_desktop_window(
             server.dashboard_url,

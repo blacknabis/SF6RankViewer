@@ -161,12 +161,14 @@ async function refresh() {
     updateCard("recent", statistics.recent);
     updateOpponentCard("character", "VS CHAR", statistics.opponent_character);
     updateOpponentCard("player", "VS PLAYER", statistics.opponent_player);
+    window.SF6Guide?.update(payload);
     const history = metrics.displayHistory(payload);
     const selectedHistory = metrics.sliceMrHistory(history, options.chartLimit);
     updateMrDelta({ ...payload, mr_history: history });
     updateMrChart(selectedHistory);
     byId("overlay-status").textContent = "연결됨";
   } catch (_) {
+    window.SF6Guide?.update(null);
     byId("overlay-status").textContent = "로컬 서비스 연결 재시도 중";
   } finally {
     refreshInFlight = false;

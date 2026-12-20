@@ -12,6 +12,7 @@
   let previous = null;
   let open = null;
   let lastLive = false;
+  let lastReport = null;
   let current = null;
   let pending = "";
   let actionUntil = 0;
@@ -40,6 +41,12 @@
   }
 
   function render(data) {
+    if (Number.isSafeInteger(data.report_at)) {
+      if (lastReport !== null && data.report_at > lastReport) {
+        window.dispatchEvent(new CustomEvent("sf6-report-ready"));
+      }
+      lastReport = data.report_at;
+    }
     current = data;
     panel.hidden = data.state === "disabled";
     if (panel.hidden) return;
@@ -77,6 +84,9 @@
       const card = el(key);
       card.hidden = !row;
       if (!row) continue;
+      if (row.active && data.auto.unverified?.includes(key)) {
+        problems.push(label + " 자동 종료 해제 · OBS에서 직접 종료하세요");
+      }
       if (key === "cz" && data.custom) card.querySelector("strong").textContent = "기본 방송";
       const old = previous?.[key];
       stalled[key] = row.active && row.rate === 0 ? (stalled[key] || 0) + 1 : 0;

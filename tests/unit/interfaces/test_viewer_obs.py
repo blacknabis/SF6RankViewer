@@ -160,6 +160,96 @@ def _add_match(
     )
 
 
+def test_last_stream_report_uses_play_time_and_refreshes_after_late_capture(
+    viewer_database: tuple[sessionmaker[Session], Engine], tmp_path: Path,
+) -> None:
+    from sf6viewer.interfaces.runtime.session_report import SessionReport
+
+    factory, _ = viewer_database
+    report = SessionReport(tmp_path, factory)
+    report.observe({"outputActive": True, "outputDuration": 300}, now=1300)
+    report.observe({"outputActive": False, "outputReconnecting": True}, now=1500)
+    assert report.read() == {"state": "empty", "live": True}
+    report.observe({"outputActive": False}, now=2000)
+    assert report.latest() == 2000
+    assert report.read()["count"] == 0
+    with factory() as session:
+        for i, stamp in enumerate((999, 1010, 1800, 2001)):
+            _add_match(session, suffix=str(i), occurred_at_ms=stamp, character="RYU",
+                       mr=1500, lp=None, opponent_name="secret", result="WIN" if i < 2 else "LOSE")
+        _add_profile(session, suffix="end", observed_at_ms=1900, display_name="secret",
+                     character="RYU", rank_name=None, mr=1492, lp=None)
+        session.commit()
+    data = SessionReport(tmp_path, factory).read()
+    assert (data["start"], data["end"], data["count"]) == (1000, 2000, 2)
+    assert data["versus"] == [{"name": "KEN", "wins": 1, "losses": 1, "count": 2}]
+    assert data["fighters"][0]["mr"] == {"start": 1500, "end": 1492, "delta": -8}
+    assert "secret" not in str(data)
+    with factory() as session:
+        session.add(SettingsModel(id=1, match_reset_at_ms=1800))
+        session.commit()
+    assert report.read()["count"] == 0 and report.read()["reset"]
+
+
+@pytest.mark.parametrize("duration", [5000, 120000])
+def test_missed_stop_splits_streams_even_when_new_duration_is_longer(
+    viewer_database: tuple[sessionmaker[Session], Engine], tmp_path: Path, duration: int,
+) -> None:
+    from sf6viewer.interfaces.runtime.session_report import SessionReport
+
+    report = SessionReport(tmp_path, viewer_database[0])
+    report.observe({"outputActive": True, "outputDuration": 60000}, now=1060000)
+    report.observe({"outputActive": True, "outputDuration": duration}, now=4600000 + duration)
+    assert report.read()["start"] == 1000000 and report.read()["live"]
+    report.observe({"outputActive": False}, now=4600500 + duration)
+    data = report.read()
+    assert data["start"] == 4600000 and data["end"] == 4600500 + duration
+
+
+def test_report_uses_latest_compatible_mr_before_next_match(
+    viewer_database: tuple[sessionmaker[Session], Engine], tmp_path: Path,
+) -> None:
+    from sf6viewer.interfaces.runtime.session_report import SessionReport
+
+    factory, _ = viewer_database
+    report = SessionReport(tmp_path, factory)
+    report.observe({"outputActive": True, "outputDuration": 0}, now=1000)
+    report.observe({"outputActive": False}, now=2000)
+    with factory() as db:
+        for stamp in (1100, 2050):
+            _add_match(db, suffix=str(stamp), occurred_at_ms=stamp, character="RYU",
+                       mr=1500, lp=None, result="WIN")
+        for stamp, rating in [(1500, 1501), (1600, 1508), (2100, 1516)]:
+            _add_profile(db, suffix=str(stamp), observed_at_ms=stamp, display_name=None,
+                         character="RYU", rank_name=None, mr=rating, lp=None)
+        db.commit()
+        assert report.read()["fighters"][0]["mr"]["delta"] == 8
+        _add_profile(db, suffix="conflict", observed_at_ms=1600, display_name=None,
+                     character="RYU", rank_name=None, mr=1504, lp=None)
+        db.commit()
+        assert report.read()["fighters"][0]["mr"] is None
+
+
+def test_diagnostic_log_never_exports_raw_messages_or_names(
+    viewer_database: tuple[sessionmaker[Session], Engine], tmp_path: Path,
+) -> None:
+    import json
+
+    from sf6viewer.interfaces.runtime.obs_setup import ObsSetup
+    from sf6viewer.interfaces.runtime.viewer_tools import export_diagnostics
+
+    factory, _ = viewer_database
+    with factory() as db:
+        db.add(JobModel(id="secret", type="COLLECT", reason="MANUAL", state="FAILED",
+                        error_code="secret", phase="secret", summary_json='{"raw":"secret"}',
+                        requested_at_ms=123))
+        db.commit()
+        name = export_diagnostics(db, tmp_path, ObsSetup(tmp_path), {"viewer": "secret"})
+    raw = (tmp_path / "diagnostics" / name).read_text()
+    assert "secret" not in raw and "1234567890" not in raw
+    assert json.loads(raw)["jobs"][0]["state"] == "FAILED"
+
+
 def _obs_payload(session_factory: sessionmaker[Session]) -> dict[str, object]:
     with TestClient(create_read_api(session_factory)) as client:
         response = client.get("/api/v1/obs")

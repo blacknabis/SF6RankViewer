@@ -8,6 +8,19 @@ const vm = require("node:vm");
 
 const controller = require("../../src/sf6viewer/interfaces/web/dashboard-controller.js");
 
+test("collection progress differentiates saved matches, pending server records and elapsed time", () => {
+  const label = (phase, seconds = 0) => controller.progressText({ phase, seconds });
+  assert.equal(label("idle"), "");
+  assert.equal(label("unknown"), "");
+  assert.match(label("result"), /결과 감지/);
+  assert.match(label("waiting"), /재조회/);
+  assert.match(label("rating"), /MR 확인 중/);
+  assert.match(label("saved"), /미확정/);
+  assert.equal(label("done", 5), "전적 반영 완료 · 5초 전");
+  assert.equal(label("checked", 65), "전적 조회 완료 · 1분 전");
+  assert.match(label("error"), /실패/);
+});
+
 test("normalizeTabHash accepts only viewer and manage", () => {
   assert.equal(controller.normalizeTabHash("#viewer"), "#viewer");
   assert.equal(controller.normalizeTabHash("#manage"), "#manage");

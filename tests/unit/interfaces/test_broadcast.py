@@ -84,6 +84,42 @@ def test_status_is_read_only_and_projects_public_fields(
     assert obs.closed and obs.commands == []
 
 
+def test_close_warning_and_cancel_never_stop_streams(obs: FakeOBS) -> None:
+    from types import SimpleNamespace
+    from typing import cast
+
+    from sf6viewer.interfaces.runtime.desktop import NativeLoginBridge
+
+    app = b.Broadcast()
+    setup = SimpleNamespace(legacy=True, active=None)
+    bridge = cast(NativeLoginBridge, SimpleNamespace(_broadcast=app, _obs_setup=setup))
+    warnings: list[str] = []
+
+    def cancel(title: str, detail: str) -> bool:
+        warnings.append(detail)
+        return False
+
+    assert not NativeLoginBridge._allow_close(bridge, cancel)
+    assert "치지직" in warnings[0] and "YouTube 가로" in warnings[0]
+    assert "세로" not in warnings[0]
+    assert NativeLoginBridge._allow_close(bridge, lambda *_: True)
+    obs.failed = True
+    assert not NativeLoginBridge._allow_close(bridge, cancel)
+    assert "확인되지" in warnings[-1]
+    setup.legacy = False
+    assert NativeLoginBridge._allow_close(bridge, cancel)
+    assert len(warnings) == 2 and not obs.commands
+
+
+def test_idle_close_and_unconfirmed_outputs(obs: FakeOBS) -> None:
+    app = b.Broadcast()
+    obs.failed = True
+    assert not app.exit_warning()
+    app.automation_status = lambda: {"paired": True}
+    assert "확인되지" in app.exit_warning()
+    assert not obs.commands
+
+
 def test_switch_is_limited_to_two_scenes_and_expected_state(obs: FakeOBS) -> None:
     app = b.Broadcast()
     assert app.poll("game", "rank")["action"] == "changed"

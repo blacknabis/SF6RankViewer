@@ -21,19 +21,30 @@ class CollectionClock:
         self.rechecks: list[float] = []
         self.result_window = False
         self.last_result = float("-inf")
+        self.last_rematch = float("-inf")
+        self.insert_window: float | None = None
+        self.bout_start: float | None = None
+        self.window_start: float | None = None
+        self.last_replay: float | None = None
 
     def reset(self, now: float) -> None:
+        self._reset_bouts()
+        self.due = now
+
+    def _reset_bouts(self) -> None:
         self.rechecks.clear()
+        self.bout_start = self.window_start = self.last_replay = None
+        self.insert_window = None
+        self.last_rematch = float("-inf")
         self.last_result = float("-inf")
         self.last_insert = float("-inf")
-        self.due = now
 
     def signal(self, cue: BroadcastCue, enabled: bool) -> None:
         t = cue.at
         if cue.kind == "offline":
             if self.live:
                 self.live = False
-                self.rechecks.clear()
+                self._reset_bouts()
                 self.due = min(self.due, max(t, self.last + self.interval))
             return
         if cue.kind == "live":
@@ -46,25 +57,48 @@ class CollectionClock:
             return
         if cue.kind in ("result", "finish", "rematch"):
             # Keep one schedule across a held result, rematch and return to training.
-            if 0 <= t - self.last_result <= 15:
+            new_bout = self.bout_start is not None and self.bout_start > self.last_result
+            if not new_bout and 0 <= t - self.last_result <= 15:
                 return
+            start = self.bout_start
+            if cue.kind == "rematch":
+                if 0 <= t - self.last_rematch <= 10:
+                    return
+                self.last_rematch = t
+                self.bout_start = t
             if cue.kind == "result":
                 self.last_result = t
-            # A periodic read may already have saved this bout during the results screen.
-            if 0 <= t - self.last_insert <= 10:
+            # A previous bout may arrive during this one. Only suppress a fresh
+            # result if the inserted replay also belongs to the current bout.
+            if 0 <= t - self.last_insert <= 10 and (
+                (start is not None and start == self.insert_window and self.last_replay is not None
+                 and start - 1 <= self.last_replay <= t + 1)
+                or (start is None and cue.kind != "result")
+            ):
                 return
+            self.window_start = start
             self.result_window = cue.kind == "result"
-            delays = (3, 7, 15) if self.result_window else (5, 15, 30)
+            delays = (3, 7, 15, 30, 60) if self.result_window else (5, 15, 30)
             self.rechecks = [t + delay for delay in delays]
             self.due = t
-        elif cue.kind == "begin" and not self.rechecks and t - self.last >= self.interval:
-            self.due = min(self.due, t)
+        elif cue.kind == "begin":
+            self.bout_start = t
+            if not self.rechecks and t - self.last >= self.interval:
+                self.due = min(self.due, t)
 
-    def complete(self, now: float, ok: bool, inserted: bool) -> None:
+    def complete(
+        self, now: float, ok: bool, inserted: bool, *, replay_at: float | None = None,
+    ) -> None:
         self.last = now
         if ok and inserted:
             self.last_insert = now
-        if not self.live or inserted or not ok:
+            self.last_replay = replay_at
+            self.insert_window = self.window_start if self.rechecks else self.bout_start
+        earlier = (
+            replay_at is not None and self.window_start is not None
+            and replay_at < self.window_start - 1
+        )
+        if not self.live or (inserted and not earlier) or not ok:
             self.rechecks.clear()
         self.rechecks = [t for t in self.rechecks if t > now]
         if self.rechecks:
@@ -76,3 +110,20 @@ class CollectionClock:
             self.due = now + max(120.0, self.interval)
         else:
             self.due = now + self.interval
+
+
+class RatingClock:
+    """Retry only the profile, relative to the first unfinished rating check."""
+
+    def __init__(self) -> None:
+        self.deadlines: list[float] = []
+
+    @property
+    def due(self) -> float:
+        return self.deadlines[0] if self.deadlines else float("inf")
+
+    def start(self, now: float, pending: bool) -> None:
+        self.deadlines = [now + delay for delay in (5, 15, 30)] if pending else []
+
+    def complete(self, now: float, pending: bool) -> None:
+        self.deadlines = [t for t in self.deadlines if pending and t > now]

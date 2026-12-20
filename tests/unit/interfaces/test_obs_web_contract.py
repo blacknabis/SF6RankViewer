@@ -49,7 +49,8 @@ def test_obs_loads_shared_metrics_before_overlay_entrypoint() -> None:
     obs = _obs()
 
     assert obs.scripts == [
-        "/ui/viewer-metrics.js", "/ui/dashboard-controller.js", "/ui/obs.js"
+        "/ui/viewer-metrics.js", "/ui/dashboard-controller.js",
+        "/ui/opponent-guide.js", "/ui/obs.js",
     ]
 
 

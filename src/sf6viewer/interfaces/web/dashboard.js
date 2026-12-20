@@ -631,6 +631,7 @@ function renderIngestions(items) {
 
 function renderViewerAggregate() {
   const aggregate = dashboardState.regions.obs;
+  window.SF6Guide?.update(aggregate?.value);
   dashboardViewer.renderAggregate({
     payload: aggregate && aggregate.value,
     preferences: dashboardState.preferences,
@@ -840,6 +841,25 @@ async function refresh() {
   }
 }
 
+let progressBusy = false;
+async function refreshProgress() {
+  const api = nativeLoginApi();
+  if (progressBusy || !api || typeof api.collection_progress !== "function") return;
+  const el = byId("collection-progress");
+  progressBusy = true;
+  try {
+    const snapshot = await api.collection_progress();
+    const label = controllerAdapter.progressText(snapshot);
+    if (el.textContent !== label) el.textContent = label;
+    el.dataset.phase = label ? snapshot.phase : "";
+    el.hidden = !label;
+  } catch (_) {
+    el.hidden = true;
+  } finally {
+    progressBusy = false;
+  }
+}
+
 configureDashboardTabs();
 dashboardViewer.bindInteractions({
   onDeltaMode: (deltaMode) => changeViewerPreference({ deltaMode }),
@@ -856,6 +876,7 @@ byId("matches-reset").addEventListener("click", () => { void clearMatches(); });
 byId("legacy-quarantine-clear").addEventListener("click", () => { void ignoreLegacyQuarantines(); });
 configureObsUrl();
 window.addEventListener("pywebviewready", () => {
+  void refreshProgress();
   void restoreSavedSession();
   void restoreAutoCollectionStatus();
   void restoreViewerPreferences();
@@ -868,4 +889,5 @@ window.setTimeout(() => {
 }, 0);
 void refresh();
 metrics.watchUpdates(window, refresh);
+window.setInterval(() => { void refreshProgress(); }, 1000);
 window.setInterval(() => { void refresh(); }, POLL_INTERVAL_MS);

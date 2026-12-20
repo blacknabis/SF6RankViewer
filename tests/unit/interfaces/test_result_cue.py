@@ -81,17 +81,61 @@ def test_late_panel_after_cinematic_and_queued_fallback() -> None:
     c.complete(90.5, True, False)
     assert b.update(hud.RANK, "result", False, 93) == "result"
     c.signal(BroadcastCue("result", 93), True)
-    assert c.due == 93 and c.rechecks == [96, 100, 108]
+    assert c.due == 93 and c.rechecks == [96, 100, 108, 123, 153]
     c.complete(93.6, True, False)
     for cue in ("result", "rematch", "finish", "begin"):
         c.signal(BroadcastCue(cue, 95), True)
-        assert c.due == 96 and c.rechecks == [96, 100, 108]
+        assert c.due == 96 and c.rechecks == [96, 100, 108, 123, 153]
     c.complete(96.9, True, False)
     assert c.due == 100
     c.complete(100.4, True, False)
     assert c.due == 108
     c.complete(108.1, True, True)
     assert not c.rechecks and c.due > 200
+
+
+def test_late_buckler_result_after_return_to_training() -> None:
+    c = CollectionClock(30, 0)
+    c.signal(BroadcastCue("live", 0), True)
+    c.signal(BroadcastCue("result", 100), True)
+    for offset in (0, 3, 7, 15, 30):
+        assert c.due == 100 + offset
+        c.complete(c.due + .2, True, False)
+    assert c.due == 160
+    c.complete(160.2, True, False)
+    assert not c.rechecks and c.due == 280.2
+    c.signal(BroadcastCue("result", 300), True)
+    c.complete(316, True, False)
+    assert c.due == 330
+    c.complete(331, True, True)
+    assert c.due == 451 and not c.rechecks
+
+
+@pytest.mark.parametrize("first_upload", [100, 160, None])
+def test_previous_insert_does_not_cancel_second_bout_after_rematch(
+    first_upload: int | None,
+) -> None:
+    c = CollectionClock(30, 0)
+    c.signal(BroadcastCue("live", 1), True)
+    c.signal(BroadcastCue("begin", 10), True)
+    c.signal(BroadcastCue("result", 100), True)
+    c.signal(BroadcastCue("begin", 110), True)
+    c.complete(160.1, True, True, replay_at=first_upload)
+    c.signal(BroadcastCue("result", 165), True)
+    assert c.due == 165 and c.rechecks == [168, 172, 180, 195, 225]
+    c.complete(166, True, True, replay_at=102)
+    assert c.due == 168
+    c.complete(169, True, True, replay_at=165)
+    assert c.due == 289 and not c.rechecks
+
+
+def test_same_bout_periodic_save_does_not_trigger_duplicate_result() -> None:
+    c = CollectionClock(30, 0)
+    c.signal(BroadcastCue("live", 1), True)
+    c.signal(BroadcastCue("begin", 30), True)
+    c.complete(92, True, True, replay_at=90)
+    c.signal(BroadcastCue("result", 95), True)
+    assert c.due == 212 and not c.rechecks
 
 
 def test_cancel_on_insert_offline_error_and_opt_out() -> None:

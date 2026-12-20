@@ -97,6 +97,8 @@ class Automation:
         self.last: Data = {}
         self.tracking = False
         self.follow: Pairing | None = None
+        self.observe_stream: Callable[[Data], None] | None = None
+        self._report_active = False
         self.root = runtime or _helper()
         self.scope: Data = config or {}
         self.managed = config is not None
@@ -119,6 +121,7 @@ class Automation:
             "viewer": self.state,
             "legacy": self.locks is not None,
             "paired": bool(self.follow and self.follow.owned),
+            "unverified": sorted(self.follow.unverified) if self.follow else [],
         }
 
     def report(self) -> None:
@@ -194,6 +197,9 @@ class Automation:
     def connected(self, link: _Link, follow: Pairing) -> None:
         if self.locks is None:
             follow.attach(link)
+        if self.observe_stream and self._report_active and not in_scope(link, self.scope):
+            self.observe_stream({"outputActive": False})
+            self._report_active = False
         pair_at = 0.0
         while not self.stop_event.is_set():
             now = time.monotonic()
@@ -216,6 +222,15 @@ class Automation:
             if self.locks is None and now >= pair_at:
                 follow.tick(link, active, now)
                 pair_at = now + (0.4 if follow.until else 1.2)
+            if self.observe_stream and not stream.get("outputReconnecting"):
+                # Observe the main output even with scene switching disabled.
+                # A report failure must never disconnect the pairing worker.
+                try:
+                    if self._report_active or (active and in_scope(link, self.scope)):
+                        self.observe_stream(stream)
+                        self._report_active = active
+                except Exception:
+                    pass
             try:
                 self.inspect_scene(link, active and not stream["outputReconnecting"], now)
             except (OSError, ValueError, KeyError):

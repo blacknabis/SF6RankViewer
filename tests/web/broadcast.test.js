@@ -38,6 +38,18 @@ function harness() {
   return {state,calls,node,tick:()=>tick()};
 }
 
+test("warn only while an output with uncertain continuity is active", async () => {
+  const {node,calls,state,tick}=harness();
+  await flush();
+  state.auto.unverified = ["yt"];
+  await tick();
+  assert.match(node("cast-alert").textContent,/유튜브 가로 자동 종료 해제/);
+  state.outputs.yt.active = false;
+  await tick();
+  assert.doesNotMatch(node("cast-alert").textContent,/자동 종료 해제/);
+  assert.deepEqual(calls,[]);
+});
+
 test("desktop panel only, no OBS overlay controls", () => {
   assert.doesNotMatch(fs.readFileSync(path.join(web, "obs.html"), "utf8"),/broadcast|cast-game/);
   vm.runInNewContext(source, {
