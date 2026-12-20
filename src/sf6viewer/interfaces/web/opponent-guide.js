@@ -174,6 +174,7 @@
     if (tab === "tactics" || tab === "moves") {
       matchups.show(content, name, tab, query);
     } else if (tab === "summary") {
+      matchups.show(content, name, tab, query);
       content.append(node("p","12.17  ·  " + char.summary));
       frameTable(highlights(char));
     } else if (tab === "frames") {

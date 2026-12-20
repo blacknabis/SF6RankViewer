@@ -57,6 +57,7 @@ with sync_playwright() as pw:
     page.click("#tab-manage")
     assert page.is_disabled("#guide-unverified")
     page.route("**/opponent-data.json", lambda r: r.fulfill(status=503, body="{}"), times=1)
+    page.route("**/matchup-data.json", lambda r: r.fulfill(status=503, body="{}"), times=1)
     page.check("#guide-viewer")
     assert page.evaluate("prefs") == {"viewer": True, "overlay": False, "unverified": False}
     page.click("#tab-viewer")
@@ -64,7 +65,6 @@ with sync_playwright() as pw:
     page.wait_for_function("document.querySelector('#guide-title').textContent==='야스민'")
     assert page.is_hidden("#guide-load")
     assert page.locator("#guide-character option").count() == 33
-    page.route("**/matchup-data.json", lambda r: r.fulfill(status=503, body="{}"), times=1)
     page.click("[data-guide=tactics]")
     page.wait_for_selector(".mu-grid", timeout=6500)
     assert "장기에프" in page.inner_text("#match-mine option:checked")
@@ -72,6 +72,56 @@ with sync_playwright() as pw:
     assert "빈틈 2F" in page.inner_text(".mu-pressure")
     page.set_viewport_size({"width": 1280, "height": 980})
     page.locator("#guide-panel").screenshot(path="build/matchups.png")
+    page.click("[data-guide=summary]")
+    page.wait_for_selector(".mu-brief")
+    assert page.locator(".mu-brief p").count() == 3
+    page.locator("#guide-panel").screenshot(path="build/brief290.png")
+    page.click("[data-guide=moves]")
+    page.select_option("#match-group", "필살기")
+    page.click(".mu-more")
+    page.locator(".mu-detail summary").nth(13).click()
+    focus = page.locator(".mu-detail[open] summary")
+    title = focus.inner_text()
+    offset = focus.bounding_box()["y"]
+    page.select_option("#match-mine", "류")
+    assert page.locator(".mu-detail").count() == 24
+    assert focus.inner_text() == title
+    assert abs(focus.bounding_box()["y"] - offset) < 3
+    page.select_option("#match-filter", "plus")
+    page.fill("#guide-search", "리냐")
+    assert page.locator(".mu-detail").count() == 2
+    page.locator(".mu-detail summary").first.click()
+    detail = page.locator(".mu-detail[open]")
+    assert "SA2 중" in detail.inner_text()
+    assert "첫 타만 가드 -3F" in detail.inner_text()
+    assert "2타 가드 +2F" in detail.inner_text()
+    assert "상대 차례" in detail.inner_text()
+    page.set_viewport_size({"width": 390, "height": 850})
+    page.locator("#guide-panel").screenshot(path="build/variants290.png")
+    for opponent, term, expected in (
+        ("사가트", "236KK", "막타 앉아 가드 +2F"),
+        ("에드", "psycho knuckle", "구석 근처 +2F"),
+        ("마리사", "강펀 타깃", "홀드 강펀 뒤 +4F"),
+        ("고우키", "5HK", "2타 헛침 (FAT) -13F"),
+        ("달심", "2MK", "마지막 지속 (FAT) +2F"),
+    ):
+        page.select_option("#guide-character", opponent)
+        page.select_option("#match-filter", "variant")
+        page.fill("#guide-search", term)
+        assert expected in page.inner_text("#guide-content")
+        assert page.locator(".mu-detail").count() == 1
+    page.select_option("#guide-character", "고우키")
+    page.select_option("#match-filter", "punish")
+    page.fill("#guide-search", "5HK")
+    page.click(".mu-detail summary")
+    assert "반격 창 13F" in page.inner_text(".mu-detail")
+    assert "상대 차례" in page.inner_text(".mu-detail")
+    page.select_option("#guide-character", "야스민")
+    page.select_option("#match-mine", "장기에프")
+    page.click("[data-guide=tactics]")
+    result = page.inner_text(".mu-punish")
+    assert "여유 8F" in result and "최대 기본 대미지" in result
+    assert "2HP" in result and "긴 리치" in result and "2HK" in result
     page.select_option("#match-mine", "야스민")
     assert "2LP" in page.inner_text(".mu-punish")
     page.select_option("#guide-character", "류")

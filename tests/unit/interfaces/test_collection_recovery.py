@@ -232,6 +232,8 @@ def test_startup_reconciles_once_after_server_start_and_before_status_scheduler_
     monkeypatch.setattr(
         AppPaths, "from_windows_local_app_data", classmethod(lambda cls: database.paths)
     )
+    # Isolate the legacy OBS opt-in flag from the developer’s Windows profile.
+    monkeypatch.setenv("LOCALAPPDATA", str(database.paths.logs_dir.parent))
     monkeypatch.setattr(desktop, "run_migrations", lambda path: None)
     monkeypatch.setattr(desktop, "LoopbackServer", Server)
     monkeypatch.setattr(desktop, "NativeLoginBridge", Bridge)

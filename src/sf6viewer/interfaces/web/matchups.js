@@ -5,12 +5,33 @@ window.SF6Matchups = ({node, read, signed, matches, render}) => {
   const mine = el("mine"), group = el("group"), filter = el("filter");
   const limit = 12;
   let roster, loading, attempts = 0, retry, currentName, automatic;
-  for (const control of [mine, group, filter]) control.onchange = render;
+  let active, restore, expected;
+  group.onchange = filter.onchange = render;
+  mine.onchange = () => {
+    const content = document.getElementById("guide-content");
+    const items = [...content.querySelectorAll(".mu-detail")];
+    if (!items.length && !content.querySelector(".mu-grid")) {
+      render();
+      return;
+    }
+    const first = items.findIndex(item => item.offsetTop + item.offsetHeight > content.scrollTop);
+    restore = {
+      count: items.length, open: items.map(item => item.open), top: content.scrollTop,
+      first, offset: items[first]?.offsetTop - content.scrollTop,
+      refs: content.querySelector(".mu-sources")?.open
+    };
+    render();
+    const anchor = content.querySelectorAll(".mu-detail")[first];
+    if (anchor || restore.top) content.scrollTop = anchor ? anchor.offsetTop - restore.offset : restore.top;
+    restore = null;
+  };
 
   function controls(tab, names, player, hasOpponent) {
     automatic = player;
+    expected = names;
     const visible = hasOpponent && ["moves", "tactics"].includes(tab);
     el("tools").hidden = !visible;
+    active = visible || (hasOpponent && tab === "summary");
     if (!visible) {
       clearTimeout(retry);
       return;
@@ -24,78 +45,129 @@ window.SF6Matchups = ({node, read, signed, matches, render}) => {
   }
 
   function load() {
-    if (loading || el("tools").hidden || document.getElementById("guide-panel").hidden) return;
+    if (loading || !active || document.getElementById("guide-panel").hidden) return;
     clearTimeout(retry);
     loading = read("/ui/matchup-data.json").then(data => {
-      if (![...mine.options].slice(1).every(o => data[o.value]?.moves?.length &&
-          data[o.value].focus?.length === 3 && data[o.value].normals?.length === 12)) {
+      if (!expected.every(name => data[name]) || !Object.values(data).every(c =>
+          c.focus.length === 3 && c.focus.every(i => c.moves[i]?.length === 12) &&
+          c.brief.length === 3 && c.variants && c.normals.length === 12 &&
+          c.normals.every(i => Number.isInteger(c.stats[c.moves[i][2]]?.[0])))) {
         throw Error("incomplete matchup data");
       }
       roster = data;
       attempts = 0;
     }).catch(() => { attempts += 1; }).finally(() => {
       loading = null;
-      if (!el("tools").hidden) render();
+      if (active) render();
     });
   }
 
   const frames = value => Number.isInteger(value) ? signed(value) + "F" : value || "—";
-  function label(row) {
+  function brief(content, c) {
+    const [pressure, punish] = c.focus.map(i => c.moves[i]);
+    const box = node("section", "", "mu-brief");
+    box.append(node("h3", "이것만 기억하기"));
+    const lines = [
+      ["압박", c.brief[0] + " · 상대 " + frames(pressure[6])],
+      ["반격", punish[1] + " " + frames(punish[6]) + " · " + c.brief[1]],
+      ["주의", c.brief[2]]
+    ];
+    for (const [tag, text] of lines) {
+      const line = node("p","");
+      line.append(node("b",tag),node("span",text));
+      box.append(line);
+    }
+    content.append(box);
+  }
+
+  // Variant numbers are attacker advantage. Keep the label, filters and advice in sync.
+  function label(row, cases) {
     const [kind, title, command, startup,, , block, attr, cancel, defense, condition] = row;
     const part = node("div", "", "mu-move");
     const head = node("div", "", "mu-head");
     head.append(node("b", title), node("code", command));
-    if (Number.isInteger(block)) {
-      head.append(node("span", "가드 " + frames(block), block > 0 ? "mu-plus" : block <= -4 ? "mu-gap" : "mu-neutral"));
-    } else head.append(node("span", "가드 " + frames(block), "mu-neutral"));
+    for (const [when, value] of cases || [["가드",block]]) {
+      const tone = !Number.isInteger(value) ? "neutral" : value > 0 ? "plus" : value <= -4 ? "gap" : "neutral";
+      head.append(node("span", when + " " + frames(value), "mu-" + tone));
+    }
     const timing = row[11].includes("Alon(2)") ? "2타 시점 " : "발동 ";
     part.append(head, node("small", [kind, condition, startup !== "" && timing + startup + "F", attr,
       cancel && "캔슬 " + cancel, defense].filter(Boolean).join(" · ")));
     return part;
   }
 
-  // Only uncharged, non-chain ground normals; first active frame at point blank.
   function normals(player) {
     if (!player) return [];
     const c = roster[player];
-    return c.normals.map(i => c.moves[i]).filter(r => Number.isInteger(r[3]))
-      .sort((a,b) => a[3] - b[3] || Number(a[2].endsWith("K")) - Number(b[2].endsWith("K")));
+    return c.normals.map(i => {
+      const [,title,cmd,speed,active,,,,cancel] = c.moves[i];
+      const [damage,range] = c.stats[cmd];
+      // Honda's first active frame of standing HP hits airborne targets only (FAT).
+      const grounded = c.id === "ehonda" && cmd === "5HP" ? 9 : speed;
+      return {title,cmd,speed:grounded,damage,range,cancel,multi:active.includes(",")};
+    }).sort((a,b) => a.speed - b.speed || Number(a.cmd.endsWith("K")) - Number(b.cmd.endsWith("K")));
   }
-  function answer(row, buttons) {
-    const gap = -row[6];
-    const speed = buttons[0]?.[3] ?? 4;
-    if (!Number.isInteger(row[6])) return "가드 수치가 고정되지 않아 반격 후보를 계산하지 않습니다.";
-    if (gap < 0) return "상대가 먼저 움직입니다. 다음 타격을 우선 막고 거리를 확인하세요.";
-    if (gap === 0) return "동률입니다. 같은 발동이라면 거리와 판정에 따라 결과가 달라집니다.";
-    if (gap < speed) return "내가 " + gap + "F 먼저 움직여도 " + speed + "F 기본기는 확정되지 않습니다.";
-    const legal = buttons.filter(r => r[3] <= gap);
-    const quick = legal[0];
-    const heavier = legal.filter(r => /^[25][MH]P$/.test(r[2]) && r[3] > speed)
-      .sort((a,b) => Number(b[2].startsWith("5")) - Number(a[2].startsWith("5")) || b[3] - a[3])[0];
-    const picks = [quick,heavier].filter(Boolean).map(r => r[2] + " " + r[1] + " " + r[3] + "F");
-    return "반격 창 " + gap + "F" + (gap === speed ? " · 최속 입력" : "") +
-      (picks.length ? "  /  " + picks.join(" 또는 ") : " · 내 캐릭터를 선택하면 후보를 표시합니다.");
+
+  function punish(gap, buttons) {
+    const legal = buttons.filter(b => b.speed <= gap);
+    if (!legal.length) return "반격 창 " + gap + "F · 내 캐릭터를 선택하면 후보를 표시합니다.";
+    const byRange = (a,b) => (b.range || 0) - (a.range || 0);
+    const safe = legal.filter(b => b.speed === legal[0].speed).sort((a,b) =>
+      Number(b.cancel.includes("C")) - Number(a.cancel.includes("C")) || byRange(a,b))[0];
+    const power = [...legal].sort((a,b) => b.damage-a.damage || a.speed-b.speed || byRange(a,b))[0];
+    const far = legal.filter(b => b.range).sort(byRange)[0];
+    const lines = ["반격 창 " + gap + "F · 계산 후보"];
+    for (const b of new Set([safe,power,far])) {
+      if (!b) continue;
+      const roles = [b === safe && "안정", b === power && "최대 기본 대미지", b === far && "긴 리치"];
+      const facts = [b.speed + "F", gap === b.speed ? "최속 입력" : "여유 " + (gap - b.speed) + "F",
+        b === power && b.damage + (b.multi ? " (전타)" : ""), b.cancel && "캔슬 " + b.cancel];
+      lines.push(roles.filter(Boolean).join("·") + "  " + b.cmd + " " + b.title + " / " + facts.filter(Boolean).join(" · "));
+    }
+    return lines.join("\n");
   }
-  function pressure(row, opponent, buttons) {
-    const speed = buttons[0]?.[3] ?? 4;
-    const quick = normals(opponent)[0];
-    const gap = quick[3] - row[6] - 1;
-    if (gap <= 0) return "최속 " + quick[2] + "가 닿으면 계산상 빈틈이 없습니다. 가드를 유지하세요.";
-    return "상대가 최속 " + quick[2] + "(" + quick[3] + "F)를 누르면 빈틈 " + gap +
-      "F. 내 " + speed + "F 타격은 " + (gap + 1 < speed ? "늦습니다." :
-        gap + 1 === speed ? "같은 프레임에 나옵니다." : "먼저 나옵니다.");
+
+  function answer(value, opponent, buttons) {
+    const speed = buttons[0]?.speed ?? 4;
+    if (!Number.isInteger(value)) return "고정된 가드 수치가 없어 자동 계산에서 제외합니다.";
+    if (value > 0) {
+      const quick = normals(opponent)[0];
+      const gap = quick.speed - value - 1;
+      if (gap <= 0) return "상대 차례 · 최속 " + quick.cmd + "가 닿으면 계산상 빈틈이 없습니다. 가드를 유지하세요.";
+      return "상대 차례 · 최속 " + quick.cmd + "(" + quick.speed + "F)까지 빈틈 " + gap +
+        "F. 내 " + speed + "F 타격은 " + (gap + 1 < speed ? "늦습니다." :
+          gap + 1 === speed ? "같은 프레임에 나옵니다." : "먼저 나옵니다.");
+    }
+    if (value === 0) return "동률입니다. 같은 발동이라면 거리와 판정에 따라 결과가 달라집니다.";
+    if (-value < speed) return "내가 " + (-value) + "F 먼저 움직여도 " + speed + "F 기본기는 확정되지 않습니다.";
+    return punish(-value,buttons);
   }
-  function card(title, row, tip, result, cls) {
-    const section = node("article", "", "mu-card mu-" + cls);
-    section.append(node("h3", title), label(row), node("p",tip));
-    if (result) section.append(node("strong", result, "mu-result"));
-    return section;
+
+  function advice(box, row, cases, name, buttons) {
+    for (const [when,value] of cases || [["",row[6]]]) {
+      const result = node("strong", "", "mu-result");
+      if (when) result.append(node("b", when + " " + frames(value) + "  "));
+      result.append(document.createTextNode(answer(value,name,buttons)));
+      box.append(result);
+    }
+    const notes = [];
+    if (row[8]) notes.push("캔슬 주의 · 후속 입력 확인");
+    if (row[4].includes(",") || row[11].includes("Alon(1)")) notes.push("다단기 · 마지막 판정 확인");
+    if (row[0] === "필살기" || row[6] <= -4 || cases?.some(([,v]) => v <= -4)) notes.push("끝거리·늦은 가드 주의");
+    if (notes.length) box.append(node("small",notes.join(" / "),"mu-caution"));
   }
   function tactics(content, opponent, c, buttons) {
-    const [plus, punish, reversal] = c.focus.map(i => c.moves[i]);
+    function card(title, index, tip, cls) {
+      const row = c.moves[index], cases = c.variants[index];
+      const section = node("article", "", "mu-card mu-" + cls);
+      section.append(node("h3", title), label(row,cases), node("p",tip));
+      advice(section,row,cases,opponent,buttons);
+      return section;
+    }
+    const [plus, punish, reversal] = c.focus;
     const stack = node("div", "", "mu-grid");
-    stack.append(card("막고 반격", punish, c.punish, answer(punish,buttons), "punish"),
-      card("압박을 막았다면", plus, c.pressure, pressure(plus,opponent,buttons), "pressure"));
+    stack.append(card("막고 반격", punish, c.punish, "punish"),
+      card("압박을 막았다면", plus, c.pressure, "pressure"));
     const [kd,place,route,tip,source] = c.wakeup;
     const wake = node("article", "", "mu-card mu-wake");
     wake.append(node("h3","내가 잡혀서 다운됐다면"),
@@ -105,54 +177,69 @@ window.SF6Matchups = ({node, read, signed, matches, render}) => {
     stack.append(wake);
     const warning = c.id === "jp" ? "반격 자세를 예상하면 공격을 늦추고 동작이 끝나는 순간을 노립니다." :
       "기상에 쓸 자원이 있는지 봅니다. 가드로 유도했다면 모든 타격과 착지가 끝나는 지점을 확인하세요.";
-    stack.append(card("상대 기상 시 경계할 기술", reversal, warning,
-      reversal[6] < 0 ? answer(reversal,buttons) : "가드 수치만으로 반격을 정할 수 없습니다.", "reversal"));
+    stack.append(card("상대 기상 시 경계할 기술", reversal, warning, "reversal"));
     content.append(stack);
+  }
+
+  function sources(content, c) {
+    const source = c.wakeup[4];
     const refs = node("details","","mu-sources");
-    refs.append(node("summary","수치 기준과 출처 보기"),
-      node("p","가드 수치는 공격자 기준이며, 기본기 후속은 양쪽 모두 최속·사거리 안·무캔슬을 가정했습니다. 기상 루트와 예상 반격은 플레이어가 실제로 사용한 기술의 분석 결과가 아닙니다."),
+    refs.open = Boolean(restore?.refs);
+    refs.append(node("summary","반격 기준과 출처 보기"),
+      node("p","캡콤 표의 발동·가드·기본 대미지로 내 지상 기본기 12개를 비교합니다. 안정은 가장 빠른 기술, 최대는 기본기 한 번의 표기 대미지 기준입니다. 다단기는 전타를 가정하며 콤보, 보정, 강화 상태, 퍼니시 카운터는 계산에서 제외합니다."),
+      node("p","긴 리치는 FAT에서 발동이 일치하는 후보의 사거리 첫 수치를 비교합니다. 혼다 서서 강펀의 지상 반격은 9F부터 계산합니다. 밀림과 상대 자세에 따라 헛칠 수 있습니다. 캔슬 C는 필살기, SA는 슈퍼 아츠, *는 조건부 표기입니다. 실측은 셋업 탭의 표시된 루트에 한합니다."),
+      node("small","https://fullmeter.com/fatonline/"),
       node("small","https://www.streetfighter.com/6/ko-kr/character/" + c.id + "/frame"));
     if (c.id !== "arjun") refs.append(node("small","https://dood.gg/ja/ストリートファイター6/投げ後状況/"));
     if (source) refs.append(node("small","https://takukakugamer.com/" + source + "/"));
     content.append(refs);
   }
   function list(content, name, c, buttons, query) {
-    const speed = buttons[0]?.[3] || 4;
-    const rows = c.moves.filter(r => {
-      if (group.value && group.value !== r[0]) return false;
-      const block = r[6];
-      if (filter.value === "punish" && !(Number.isInteger(block) && block <= -speed)) return false;
-      if (filter.value === "plus" && !(Number.isInteger(block) && block > 0)) return false;
-      if (filter.value === "inv" && !r[9]) return false;
-      if (filter.value === "mid" && !r[7].includes("중단")) return false;
-      if (filter.value === "low" && !r[7].includes("하단")) return false;
-      return matches([r[0],r[1],r[2],r[3]+"F",frames(r[5]),frames(block),...r.slice(7)],query,false);
+    const speed = buttons[0]?.speed || 4;
+    const rows = c.moves.flatMap((r,i) => {
+      if (group.value && group.value !== r[0]) return [];
+      const cases = c.variants[i];
+      const values = cases ? cases.map(pair => pair[1]) : [r[6]];
+      if (filter.value === "punish" && !values.some(n => Number.isInteger(n) && n <= -speed)) return [];
+      if (filter.value === "plus" && !values.some(n => Number.isInteger(n) && n > 0)) return [];
+      if (filter.value === "variant" && !cases) return [];
+      if (filter.value === "inv" && !r[9]) return [];
+      if (filter.value === "mid" && !r[7].includes("중단")) return [];
+      if (filter.value === "low" && !r[7].includes("하단")) return [];
+      const fields = [r[0],r[1],r[2],r[3]+"F",frames(r[5]),...values.map(frames),...r.slice(7)];
+      if (r[10].includes("점프")) fields.push("j" + r[2]);
+      if (cases) fields.push(...cases.map(pair => pair[0]));
+      if (r[2].includes("홀드")) fields.push("모으기", "차지", "hold");
+      return matches(fields,query,false) ? [{row:r,cases}] : [];
     });
-    content.append(node("p", rows.length ? rows.length + "건 · 기술을 펼치면 판정과 반격 후보를 확인할 수 있습니다." :
+    content.append(node("p", rows.length ? rows.length + "건 · 기술을 펼쳐 반격 후보를 확인하세요." :
       "조건에 맞는 기술이 없습니다. 분류 또는 상황을 전체로 바꿔 보세요.", "mu-count"));
     let shown = 0;
     const more = node("button","더 보기","mu-more");
     more.type = "button";
-    function append() {
-      more.remove();
-      for (const row of rows.slice(shown, shown + limit)) {
+    content.append(more);
+    function append(count) {
+      for (const {row,cases} of rows.slice(shown, shown + count)) {
         const detail = node("details","","mu-detail");
+        detail.open = Boolean(restore?.open[shown]);
+        shown += 1;
         const heading = node("summary","");
-        heading.append(label(row));
-        const result = Number.isInteger(row[6]) && row[6] > 0
-          ? pressure(row,name,buttons) : answer(row,buttons);
+        heading.append(label(row,cases));
         detail.append(heading, node("small",[row[11], row[4] && "공격 판정 " + row[4] + "F",
-          "히트 " + frames(row[5])].filter(Boolean).join(" · ")), node("p",result,"mu-result"));
-        content.append(detail);
+          "히트 " + frames(row[5])].filter(Boolean).join(" · ")));
+        advice(detail,row,cases,name,buttons);
+        more.before(detail);
       }
-      shown += limit;
       if (shown < rows.length) {
         more.textContent = "더 보기 · " + (rows.length - shown) + "건 남음";
-        content.append(more);
-      }
+      } else more.remove();
     }
-    more.onclick = append;
-    append();
+    more.onclick = () => {
+      const next = shown;
+      append(limit);
+      content.querySelectorAll(".mu-detail summary")[next]?.focus({preventScroll:true});
+    };
+    append(restore?.count || limit);
   }
   function show(content,name,tab,query) {
     if (name !== currentName) {
@@ -173,13 +260,27 @@ window.SF6Matchups = ({node, read, signed, matches, render}) => {
       }
       return;
     }
-    const buttons = normals(mine.value || automatic);
-    content.append(node("p","공격자 기준 · 첫 지속, 일반 가드, 추가타·캔슬 없이 종료한 경우입니다. 닿는 거리에서만 반격이 성립합니다.","mu-rule"));
-    if (tab === "moves") {
-      content.append(node("small","공식 표의 파생·단계별 수치입니다. 한국어는 검색용 약칭이며 무적 표기는 주요 구간만 표시합니다. 모으기는 [ ]로 표시합니다."));
+    const c = roster[name];
+    if (tab === "summary") {
+      brief(content,c);
+      return;
     }
-    if (tab === "tactics") tactics(content,name,roster[name],buttons);
-    else list(content,name,roster[name],buttons,query);
+    const buttons = normals(mine.value || automatic);
+    content.append(node("p","공격자 기준 · 별도 조건이 없으면 첫 지속, 일반 가드, 무캔슬 종료 · FAT 표기는 트레이닝 확인 필요","mu-rule"));
+    if (tab === "moves") {
+      content.append(node("small","한글 약칭과 원문 검색 가능 · [ ] 방향 모으기 · 홀드는 버튼 유지 · 주요 무적 구간만 표시"));
+      list(content,name,c,buttons,query);
+    } else tactics(content,name,c,buttons);
+    sources(content,c);
+    if (tab === "moves" && content.querySelector(".mu-detail")) {
+      const top = node("button","↑ 목록 처음으로","mu-top");
+      top.type = "button";
+      top.onclick = () => {
+        content.scrollTop = 0;
+        content.querySelector(".mu-detail summary").focus({preventScroll:true});
+      };
+      content.append(top);
+    }
   }
   return {controls, show};
 };

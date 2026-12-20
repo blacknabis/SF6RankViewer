@@ -38,9 +38,33 @@ def test_important_exceptions_and_distinct_reversal_types() -> None:
     assert pressure[6] == 1
     assert punish[2:4] == ["214PP", 17] and punish[6] == -12
     assert escape[9] == "완전 무적 1~9F"
-    assert any("2타 가드 시 +2F" in row[10] for row in yas["moves"])
+    for i, row in enumerate(yas["moves"]):
+        if "리냐 응 리와나그" in row[1]:
+            assert "SA2" in row[10]
+            assert yas["variants"][str(i)] == [["첫 타만 가드", -3], ["2타 가드", 2]]
     assert any(row[2] == "623LP" and "대공" in row[9] for row in DATA["류"]["moves"])
     assert any("상체 2타 아머" in row[9] for row in DATA["마리사"]["moves"])
     jp = DATA["JP"]
     assert "반격기" in jp["moves"][jp["focus"][2]][9]
     assert "matchups.js" not in (WEB / "obs.html").read_text(encoding="utf8")
+
+
+def test_advice_and_command_coverage() -> None:
+    assert len({tuple(c["brief"]) for c in DATA.values()}) == len(DATA)
+    for char in DATA.values():
+        assert len(char["brief"]) == 3 and all(char["brief"])
+        for i in char["normals"]:
+            cmd = char["moves"][i][2]
+            damage, reach = char["stats"][cmd]
+            assert damage > 0 and (reach is None or reach > 0)
+        for key, cases in char["variants"].items():
+            assert char["moves"][int(key)][6] == cases[0][1]
+            assert len(cases) >= 2
+            assert all(label and isinstance(value, int) for label, value in cases)
+        for row in char["moves"]:
+            assert not row[2].startswith("/")
+            assert "During " not in row[10]
+            if "사이코 너클" in row[1]:
+                assert row[2] == "5HP 홀드"
+    assert sum(len(c["variants"]) for c in DATA.values()) == 20
+    assert DATA["야스민"]["stats"]["5HP"][0] == 900
