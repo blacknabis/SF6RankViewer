@@ -70,58 +70,91 @@
   if (el("card")) {
     const card = el("card");
     const grid = document.querySelector(".stats-row");
-    let revision = 0, timer, active, includeUnverified;
+    const interval = 9000;
+    let revision = 0, timer, active, includeUnverified, sourceActive = true;
     function reset() {
       clearInterval(timer);
       grid.classList.remove("show-guide");
       card.hidden = true;
       active = null;
     }
+    function buildSlides(char, allow) {
+      const slides = [];
+      const quick = char.quickGuide;
+      if (Array.isArray(quick) && quick.length === 5 &&
+          Number.isInteger(quick[1]) && Number.isInteger(quick[3])) {
+        const [pressure, plus, punish, minus, warning] = quick;
+        slides.push({heading:"핵심 3줄", quick:true, lines:[
+          ["압박", pressure, signed(plus) + "F"],
+          ["반격", punish, signed(minus) + "F"],
+          ["주의", warning, ""]
+        ]});
+      }
+      slides.push({heading:"기본기 · 발동 / 가드", lines:highlights(char).map(
+        ([cmd, label, start,,, block]) => cmd + "  " + label + "    " + start + "F   /   " + signed(block) + "F"
+      )});
+      const setup = char.setups.find(row => row[2] === "사용자 실측") ||
+        (allow ? char.setups[0] : null);
+      if (setup) {
+        const [title, route, evidence,, result] = setup;
+        const heading = evidence === "사용자 실측" ? "실측 루트" :
+          evidence === "외부 기록 + 계산" ? "외부 기록 · 미검증" : "계산 · 미검증";
+        slides.push({heading, lines:[title, route, result.replace("계산상 ", "예상 ")]});
+      }
+      slides.push({heading:"12.17 패치", lines:char.broadcast});
+      return slides;
+    }
+    function showSlide(name, slide) {
+      const title = node("strong", name + "   /   " + slide.heading);
+      card.classList.toggle("guide-caution", slide.heading.includes("미검증"));
+      card.classList.toggle("guide-quick", Boolean(slide.quick));
+      if (slide.quick) title.append(node("small","가드 시 상대 기준"));
+      const lines = slide.lines.map(line => {
+        if (!slide.quick) return node("div",line);
+        const [tag, tip, value] = line;
+        const row = node("div","");
+        row.append(node("b",tag),node("span",tip));
+        if (value) row.append(node("em",value));
+        return row;
+      });
+      card.replaceChildren(title,...lines);
+    }
+    window.addEventListener("obsSourceActiveChanged", event => {
+      sourceActive = event.detail?.active !== false;
+      if (!sourceActive) {
+        revision++;
+        reset();
+      }
+    });
     async function update(payload) {
       const request = ++revision;
       const raw = last(payload);
-      if (!raw) return reset();
-      if (raw !== active) reset();
+      if (!sourceActive || !raw) return reset();
+      const key = JSON.stringify([raw, payload.latest_match?.id]);
+      if (key !== active) reset();
       try {
         const flags = await read("/api/v1/guide-overlay");
         if (request !== revision) return;
         if (flags.enabled !== true) return reset();
         const allow = flags.unverified === true;
-        if (raw === active && allow === includeUnverified) return;
+        if (key === active && allow === includeUnverified) return;
         reset();
         const chars = await load();
         if (request !== revision) return;
         const name = resolve(raw);
         if (!name) return reset();
-        const char = chars[name];
-        let phase = 0;
-        const slides = [
-          ["기본기 · 발동 / 가드", ...highlights(char).map(([cmd, label, start,,, block]) =>
-            cmd + "  " + label + "    " + start + "F   /   " + signed(block) + "F")],
-          ["12.17 패치", ...char.broadcast]
-        ];
-        const setup = char.setups.find(row => row[2] === "사용자 실측") ||
-          (allow ? char.setups[0] : null);
-        if (setup) {
-          const [title, route, evidence,, result] = setup;
-          const label = evidence === "사용자 실측" ? "실측 루트" :
-            evidence === "외부 기록 + 계산" ? "외부 기록 · 미검증" : "계산 · 미검증";
-          slides.push([label, title, route, result.replace("계산상 ", "예상 ")]);
-        }
-        active = raw;
+        const slides = buildSlides(chars[name], allow);
+        active = key;
         includeUnverified = allow;
+        let phase = 0;
+        // Keep the result visible first. Polling the same match must not rewind the cycle.
         timer = setInterval(() => {
-          phase = (phase + 1) % (slides.length * 2);
-          const visible = phase % 2 === 1;
-          if (visible) {
-            const [heading, ...body] = slides[(phase - 1) / 2];
-            card.replaceChildren(node("strong", name + "   /   " + heading),
-              ...body.map(line => node("div", line)));
-            card.classList.toggle("guide-caution", heading.includes("미검증"));
-          }
+          const visible = phase % 2 === 0;
+          if (visible) showSlide(name, slides[phase / 2]);
           card.hidden = !visible;
           grid.classList.toggle("show-guide", visible);
-        }, 9000);
+          phase = (phase + 1) % (slides.length * 2);
+        }, interval);
       } catch {
         if (request === revision) reset();
       }

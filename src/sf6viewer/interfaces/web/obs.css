@@ -17,6 +17,31 @@
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
+#guide-card.guide-quick {
+  background: linear-gradient(110deg, rgba(8,17,30,.93), rgba(8,17,30,.78));
+  padding: 7px 13px;
+  border-radius: 10px;
+  line-height: 1.3;
+  font-family: "Segoe UI", "Malgun Gothic", sans-serif;
+  text-shadow: 0 1px 3px #000;
+}
+#guide-card.guide-quick strong, #guide-card.guide-quick div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 36px;
+}
+#guide-card.guide-quick strong {
+  color: #fff;
+  font-size: 21px;
+  border-bottom: 1px solid #ffffff40;
+}
+#guide-card.guide-quick small { margin-left: auto; font-size: 15px; color: #c6d6e9; }
+#guide-card.guide-quick div { --tone: #ffbf9c; }
+#guide-card.guide-quick div:first-of-type { --tone: #ffda85; }
+#guide-card.guide-quick div:nth-of-type(2) { --tone: #72ffdf; }
+#guide-card.guide-quick b { font-size: 17px; color: var(--tone); }
+#guide-card.guide-quick em { margin-left: auto; font-style: normal; color: var(--tone); }
 * { box-sizing: border-box; }
 html, body { width: 1400px; height: 180px; }
 body {

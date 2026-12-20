@@ -12,11 +12,22 @@ class ViewerUpdates:
     def __init__(self) -> None:
         self.revision = 1
         self.guide_overlay = (False, False)
+        self._in_match = False
         self.closed = Event()
 
     def publish(self) -> None:
         # The single collection thread can commit twice in one Windows clock tick.
         self.revision += 1
+
+    def observe_bout(self, kind: str) -> None:
+        """Suppress guide cards only while the existing detector reports a match."""
+        if kind not in {"begin", "rematch", "result", "finish", "offline", "live"}:
+            return
+        playing = kind in {"begin", "rematch"}
+        if playing != self._in_match:
+            self._in_match = playing
+            if self.guide_overlay[0]:
+                self.publish()
 
     async def events(self) -> AsyncIterator[str]:
         sent = 0
@@ -31,6 +42,7 @@ class ViewerUpdates:
         @app.get("/api/v1/guide-overlay", include_in_schema=False)
         async def guide_overlay() -> dict[str, bool]:
             enabled, unverified = self.guide_overlay
+            enabled = enabled and not self._in_match
             return {"enabled": enabled, "unverified": enabled and unverified}
 
         @app.get("/api/v1/viewer-events", include_in_schema=False)

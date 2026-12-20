@@ -206,54 +206,93 @@ with sync_playwright() as pw:
     assert page.evaluate("prefs.unverified")
     page.set_viewport_size({"width": 1400, "height": 180})
     page.add_init_script("""
-        const original = window.setInterval;
-        window.setInterval = (fn,ms)=>ms===9000 ? (window.tick=fn,42) : original(fn,ms);
+        const original = window.setInterval, clear = window.clearInterval;
+        let rotate;
+        window.setInterval = (fn,ms)=>{
+          if(ms!==9000) return original(fn,ms);
+          if(rotate) throw Error("duplicate card timer");
+          rotate=fn;
+          return -42;
+        };
+        window.clearInterval = id=>{ if(id===-42) rotate=null; else clear(id); };
+        window.tick = ()=>rotate?.();
+        window.hasTimer = ()=>!!rotate;
+        window.active = value=>window.dispatchEvent(new CustomEvent(
+            'obsSourceActiveChanged',{detail:{active:value}}
+        ));
     """)
     with page.expect_response("**/guide-overlay"):
         page.goto("http://localhost/ui/obs.html")
     assert page.evaluate("!window.SF6Matchups")
-    assert not page.is_visible("#guide-card")
+    card = page.locator("#guide-card")
+    assert card.is_hidden()
     enabled = True
     page.evaluate("p=>window.SF6Guide.update(p)", payload)
     page.evaluate("tick()")
-    assert "야스민" in page.inner_text("#guide-card")
+    assert "야스민" in card.inner_text() and "핵심 3줄" in card.inner_text()
+    assert "OD 탈림" in card.inner_text() and "-12F" in card.inner_text()
     assert not page.is_visible(".stat-card-player")
-    assert page.is_visible(".stat-card-total")
-    page.screenshot(path="build/qa280b-obs.png")
+    assert page.is_visible(".stat-card-total") and page.is_visible(".stat-card-recent")
+    assert page.is_visible(".mr-chart")
+    page.screenshot(path="build/qa290-obs.png", omit_background=True)
+    page.evaluate("p=>window.SF6Guide.update(p)", payload)
+    assert card.is_visible()
     page.evaluate("tick()")
     assert page.is_visible(".stat-card-player")
     page.evaluate("tick()")
-    assert "12.17" in page.inner_text("#guide-card")
-    page.screenshot(path="build/qa280b-patch.png")
+    assert "기본기" in card.inner_text()
     page.evaluate("tick();tick()")
-    assert "38F" in page.inner_text("#guide-card")
+    assert "실측" in card.inner_text() and "38F" in card.inner_text()
+    page.evaluate("tick();tick()")
+    assert "12.17" in card.inner_text()
+    payload["latest_match"]["id"] = "rematch"
+    page.evaluate("p=>window.SF6Guide.update(p)", payload)
+    assert card.is_hidden()
+    page.evaluate("tick()")
+    assert "핵심 3줄" in card.inner_text()
+    page.evaluate("active(false);tick()")
+    assert card.is_hidden()
+    page.evaluate("p=>window.SF6Guide.update(p)", payload)
+    page.evaluate("tick()")
+    assert card.is_hidden()
+    with page.expect_response("**/guide-overlay"):
+        page.evaluate("active(true)")
+    page.wait_for_function("hasTimer()")
+    assert card.is_hidden()
+    page.evaluate("tick()")
+    assert card.is_visible()
     chars = json.loads((web / "opponent-data.json").read_bytes())["characters"]
     for name in chars:
-        unverified = False
         payload["latest_match"]["opponent_character"] = name
-        page.evaluate("p=>window.SF6Guide.update(p)", payload)
-        page.evaluate("tick();tick();tick();tick();tick()")
-        assert "미검증" not in page.inner_text("#guide-card")
-        assert ("실측" if name == "야스민" else "기본기") in page.inner_text("#guide-card")
-        unverified = True
-        page.evaluate("p=>window.SF6Guide.update(p)", payload)
-        for phase in ("기본기", "12.17", "실측" if name == "야스민" else "미검증"):
-            page.evaluate("tick()")
-            card = page.locator("#guide-card")
-            assert phase in card.inner_text(), (name, phase)
-            assert card.evaluate("""e=>e.scrollWidth<=e.clientWidth &&
-                e.scrollHeight<=e.clientHeight &&
-                [...e.children].every(x=>x.scrollWidth<=x.clientWidth)"""), (name, phase)
-            page.evaluate("tick()")
-            assert page.is_visible(".stat-card-player")
-    page.evaluate("tick();tick();tick();tick();tick()")
+        for unverified in (False, True):
+            page.evaluate("p=>window.SF6Guide.update(p)", payload)
+            phases = ["핵심 3줄", "기본기"]
+            if unverified or name == "야스민":
+                phases.append("실측" if name == "야스민" else "미검증")
+            phases.append("12.17")
+            for phase in [*phases, "핵심 3줄"]:
+                assert page.is_visible(".stat-card-player") and card.is_hidden()
+                page.evaluate("tick()")
+                assert phase in card.inner_text() and name in card.inner_text(), (name, phase)
+                if not unverified:
+                    assert "미검증" not in card.inner_text()
+                if phase == "핵심 3줄":
+                    assert card.locator("div").count() == 3
+                    assert chars[name]["quickGuide"][4] in card.inner_text()
+                assert card.evaluate("""e=>e.scrollWidth<=e.clientWidth &&
+                    e.scrollHeight<=e.clientHeight &&
+                    [...e.children].every(x=>x.scrollWidth<=x.clientWidth)"""), (name, phase)
+                page.evaluate("tick()")
+    page.evaluate("tick();tick();tick()")
     unverified = False
     page.evaluate("p=>window.SF6Guide.update(p)", payload)
-    assert page.is_hidden("#guide-card")
+    assert card.is_hidden()
+    page.evaluate("tick()")
+    assert card.is_visible()
     enabled = False
     page.evaluate("p=>window.SF6Guide.update(p)", payload)
-    assert page.is_visible(".stat-card-player")
-    assert not page.is_visible("#guide-card")
+    page.evaluate("tick()")
+    assert page.is_visible(".stat-card-player") and card.is_hidden()
     assert not errors, errors
     browser.close()
-    print("Guide OK · viewer 1280, 900, 390, 320 · retry · search · 32 OBS cards x 3")
+    print("Guide OK · viewer 1280, 900, 390, 320 · retry · 32 OBS rotations · hide and resume")

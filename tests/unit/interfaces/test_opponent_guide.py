@@ -73,3 +73,38 @@ def test_local_matchup_data() -> None:
     assert "+38F" in chars["야스민"]["setups"][0][0]
     assert "헛침" in chars["야스민"]["setups"][0][3]
     assert "+37F" in chars["야스민"]["setups"][1][0]
+
+
+def test_match_cues_hide_cards_without_changing_preferences() -> None:
+    from sf6viewer.interfaces.runtime.updates import ViewerUpdates
+
+    updates = ViewerUpdates()
+    app = FastAPI()
+    updates.attach(app)
+    url = "/api/v1/guide-overlay"
+    with TestClient(app) as client:
+        updates.observe_bout("begin")
+        assert updates.revision == 1
+        updates.guide_overlay = (True, True)
+        assert client.get(url).json() == {"enabled": False, "unverified": False}
+        for cue, visible in (
+            ("result", True), ("rematch", False), ("finish", True),
+            ("begin", False), ("offline", True),
+        ):
+            before = updates.revision
+            updates.observe_bout(cue)
+            updates.observe_bout(cue)
+            assert updates.revision == before + 1
+            assert updates.guide_overlay == (True, True)
+            assert client.get(url).json() == {"enabled": visible, "unverified": visible}
+
+
+def test_broadcast_quick_guide_matches_viewer_frames() -> None:
+    web = Path("src/sf6viewer/interfaces/web")
+    local = json.loads((web / "matchup-data.json").read_bytes())
+    broadcast = json.loads((web / "opponent-data.json").read_bytes())["characters"]
+    for name, char in local.items():
+        pressure, punish, _ = (char["moves"][i] for i in char["focus"])
+        quick = broadcast[name]["quickGuide"]
+        assert quick[:4] == [pressure[1], pressure[6], punish[1], punish[6]]
+        assert quick[4].strip()

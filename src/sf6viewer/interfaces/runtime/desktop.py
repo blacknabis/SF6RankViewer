@@ -1471,8 +1471,15 @@ def run_desktop() -> int:
         scheduler.start()
         setup = bridge._obs_setup
         if setup.active is not None or automation.enabled():
+            schedule_cue = scheduler.cue
+            updates = bridge._viewer_updates
+
+            def on_broadcast_cue(event: BroadcastCue) -> None:
+                schedule_cue(event)
+                updates.observe_bout(event.kind)
+
             worker = automation.Automation(
-                scheduler.cue, config=setup.active,
+                on_broadcast_cue, config=setup.active,
                 runtime=setup.runtime if setup.active else None,
             )
             bridge._broadcast.automation_status = worker.status
